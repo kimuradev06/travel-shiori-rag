@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+import os
+from pathlib import Path
 import secrets
 
 from fastapi import FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 
 from backend import database, rag
 from backend.schemas import (
@@ -41,7 +44,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# ステップ3のフロントエンド連携を見据えて CORS を許可しておく
+# 開発サーバー（Vite: http://localhost:5173 など）から直接 API を叩けるよう CORS を許可する
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -49,6 +52,30 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Vite でビルドしたフロントエンド成果物（frontend/dist）のパス
+DEFAULT_FRONTEND_DIST_DIR = Path(__file__).resolve().parent.parent / "frontend" / "dist"
+
+
+def get_frontend_dist_dir() -> Path:
+    """ビルド済みフロントエンド（frontend/dist）のディレクトリを返す。"""
+    env_dir = os.getenv("FRONTEND_DIST_DIR")
+    return Path(env_dir) if env_dir else DEFAULT_FRONTEND_DIST_DIR
+
+
+def _serve_spa_index() -> FileResponse:
+    """ビルド済み frontend/dist/index.html を返す。未ビルド時は 404 を返す。"""
+    index_html = get_frontend_dist_dir() / "index.html"
+    if not index_html.is_file():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=(
+                "フロントエンドが未ビルドです。"
+                "frontend/ で `npm run build` を実行するか、"
+                "開発時は Vite 開発サーバー（http://localhost:5173）を利用してください。"
+            ),
+        )
+    return FileResponse(index_html)
 
 
 def _get_trip_or_404(share_id: str) -> dict:
@@ -72,6 +99,42 @@ def _generate_unique_share_id() -> str:
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         detail="共有 ID の生成に失敗しました。もう一度お試しください。",
     )
+
+
+# --- フロントエンド配信（frontend/dist ビルド済み時） ---
+
+
+@app.get("/assets/{asset_path:path}", include_in_schema=False)
+def serve_frontend_asset(asset_path: str) -> FileResponse:
+    """Vite ビルド後の静的アセット（JS / CSS など）を安全に配信する。"""
+    assets_dir = (get_frontend_dist_dir() / "assets").resolve()
+    target = (assets_dir / asset_path).resolve()
+    try:
+        target.relative_to(assets_dir)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="指定されたアセットが見つかりません。",
+        ) from exc
+
+    if not target.is_file():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="指定されたアセットが見つかりません。",
+        )
+    return FileResponse(target)
+
+
+@app.get("/", include_in_schema=False)
+def serve_index() -> FileResponse:
+    """トップページの HTML を返す。"""
+    return _serve_spa_index()
+
+
+@app.get("/trips/{share_id}", include_in_schema=False)
+def serve_trip_page(share_id: str) -> FileResponse:
+    """しおりページの HTML を返す（実際の画面描画は React が行う）。"""
+    return _serve_spa_index()
 
 
 # --- ヘルスチェック ---

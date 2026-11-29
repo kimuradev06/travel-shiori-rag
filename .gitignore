@@ -12,5 +12,10 @@ __pycache__/
 *.db
 chroma_db/
 
+# Frontend dependencies and build output
+node_modules/
+frontend/dist/
+dist/
+
 # OS files
 .DS_Store

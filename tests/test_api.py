@@ -295,6 +295,53 @@ class TravelShioriApiTestCase(unittest.TestCase):
         self.assertFalse(res.json()["used_gemini"])
         self.assertIn("GEMINI_API_KEY が未設定", res.json()["answer"])
 
+    def test_frontend_dist_serving_when_built(self) -> None:
+        # ビルド済み frontend/dist がある場合に HTML と /assets が配信されること
+        dist_dir = Path(self.temp_dir.name) / "mock_dist"
+        assets_dir = dist_dir / "assets"
+        assets_dir.mkdir(parents=True, exist_ok=True)
+        (dist_dir / "index.html").write_text(
+            '<!doctype html><html><body><div id="root"></div><script src="/assets/index-test.js"></script></body></html>',
+            encoding="utf-8",
+        )
+        (assets_dir / "index-test.js").write_text("console.log('ok');", encoding="utf-8")
+        (assets_dir / "index-test.css").write_text("body { margin: 0; }", encoding="utf-8")
+
+        with patch.dict(os.environ, {"FRONTEND_DIST_DIR": str(dist_dir)}, clear=False):
+            index_res = self.client.get("/")
+            self.assertEqual(index_res.status_code, 200)
+            self.assertIn("text/html", index_res.headers.get("content-type", ""))
+            self.assertIn('<div id="root"></div>', index_res.text)
+
+            trip_page_res = self.client.get("/trips/sample123")
+            self.assertEqual(trip_page_res.status_code, 200)
+            self.assertIn("text/html", trip_page_res.headers.get("content-type", ""))
+            self.assertIn("/assets/index-test.js", trip_page_res.text)
+
+            js_res = self.client.get("/assets/index-test.js")
+            self.assertEqual(js_res.status_code, 200)
+            self.assertIn("javascript", js_res.headers.get("content-type", ""))
+
+            css_res = self.client.get("/assets/index-test.css")
+            self.assertEqual(css_res.status_code, 200)
+            self.assertIn("text/css", css_res.headers.get("content-type", ""))
+
+            missing_asset = self.client.get("/assets/does-not-exist.js")
+            self.assertEqual(missing_asset.status_code, 404)
+
+    def test_api_works_without_frontend_dist(self) -> None:
+        # frontend/dist が未ビルドでも API は正常に動作し、/ は 404 を返すこと
+        missing_dist = Path(self.temp_dir.name) / "nonexistent_dist"
+        with patch.dict(os.environ, {"FRONTEND_DIST_DIR": str(missing_dist)}, clear=False):
+            self.assertEqual(self.client.get("/health").status_code, 200)
+            self.assertEqual(self.client.get("/docs").status_code, 200)
+            created = self._create_trip(title="未ビルド時のAPI確認")
+            self.assertEqual(created["title"], "未ビルド時のAPI確認")
+
+            self.assertEqual(self.client.get("/").status_code, 404)
+            self.assertEqual(self.client.get("/trips/sample123").status_code, 404)
+            self.assertEqual(self.client.get("/assets/index.js").status_code, 404)
+
 
 if __name__ == "__main__":
     unittest.main()
