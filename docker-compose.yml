@@ -1,0 +1,29 @@
+# ローカル環境で Docker を使って 1 コマンド起動するための設定ファイルです。
+# 起動コマンド: docker compose up --build
+# 停止コマンド: docker compose down（データは shiori_data ボリュームに残ります）
+
+services:
+  app:
+    build: .
+    # ホスト側（デフォルト 8000 番）→ コンテナ内 8000 番ポートへ転送
+    ports:
+      - "${PORT:-8000}:8000"
+    # .env があれば自動で読み込む（無くても起動エラーにならない設定）
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # コンテナ内では永続化ボリューム（/app/data）にデータを保存する
+      SQLITE_DB_PATH: /app/data/shiori.db
+      CHROMA_DB_PATH: /app/data/chroma_db
+      PORT: "8000"
+      # .env やシェル環境変数に GEMINI_API_KEY があれば引き継ぐ（未設定でも動作可能）
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
+    volumes:
+      # SQLite と ChromaDB のデータをコンテナ再起動後も残すための名前付きボリューム
+      - shiori_data:/app/data
+    restart: unless-stopped
+
+volumes:
+  shiori_data:

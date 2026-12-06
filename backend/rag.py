@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+from pathlib import Path
 
 import chromadb
 from dotenv import load_dotenv
@@ -22,7 +23,14 @@ PLACEHOLDER_API_KEYS = {"", "your_gemini_api_key_here"}
 
 def get_chroma_db_path() -> str:
     """環境変数 CHROMA_DB_PATH から ChromaDB の保存先パスを取得する。"""
-    return os.getenv("CHROMA_DB_PATH", DEFAULT_CHROMA_DB_PATH)
+    return os.getenv("CHROMA_DB_PATH", "").strip() or DEFAULT_CHROMA_DB_PATH
+
+
+def ensure_chroma_db_dir() -> Path:
+    """ChromaDB の保存先ディレクトリが存在しない場合に親ディレクトリごと作成する。"""
+    chroma_dir = Path(get_chroma_db_path())
+    chroma_dir.mkdir(parents=True, exist_ok=True)
+    return chroma_dir
 
 
 def get_gemini_api_key() -> str:
@@ -32,12 +40,13 @@ def get_gemini_api_key() -> str:
 
 def get_gemini_model() -> str:
     """環境変数 GEMINI_MODEL から使用する Gemini モデル名を取得する。"""
-    return os.getenv("GEMINI_MODEL", DEFAULT_GEMINI_MODEL)
+    return os.getenv("GEMINI_MODEL", "").strip() or DEFAULT_GEMINI_MODEL
 
 
 def get_notes_collection():
     """自由メモ用の ChromaDB コレクションを取得（なければ作成）する。"""
-    client = chromadb.PersistentClient(path=get_chroma_db_path())
+    chroma_dir = ensure_chroma_db_dir()
+    client = chromadb.PersistentClient(path=str(chroma_dir))
     return client.get_or_create_collection(name=COLLECTION_NAME)
 
 

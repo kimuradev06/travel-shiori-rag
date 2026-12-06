@@ -32,8 +32,9 @@ from backend.schemas import (
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    """アプリ起動時に SQLite テーブルを初期化する。"""
+    """アプリ起動時に SQLite テーブルと ChromaDB 保存先ディレクトリを初期化する。"""
     database.init_db()
+    rag.ensure_chroma_db_dir()
     yield
 
 
@@ -143,6 +144,12 @@ def serve_trip_page(share_id: str) -> FileResponse:
 @app.get("/health", response_model=HealthResponse, tags=["Health"])
 def health_check() -> HealthResponse:
     """サーバー稼働確認用のヘルスチェック。"""
+    return HealthResponse(status="ok")
+
+
+@app.get("/api/health", response_model=HealthResponse, tags=["Health"])
+def api_health_check() -> HealthResponse:
+    """クラウドのヘルスチェック（Render 等）向けの稼働確認エンドポイント。"""
     return HealthResponse(status="ok")
 
 

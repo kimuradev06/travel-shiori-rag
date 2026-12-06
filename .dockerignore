@@ -1,0 +1,38 @@
+# Git 関連
+.git
+.gitignore
+
+# 秘密情報を含む環境変数ファイル（コンテナに絶対に入れない）
+.env
+.env.*
+
+# Python の仮想環境・キャッシュ
+.venv
+venv
+**/__pycache__
+**/*.py[cod]
+.pytest_cache
+
+# ローカルのデータベース・生成データ
+*.db
+*.sqlite
+*.sqlite3
+chroma_db
+/data
+
+# フロントエンドの依存関係・ローカルビルド成果物（Docker 内でクリーンに生成する）
+frontend/node_modules
+frontend/dist
+dist
+
+# テスト・ドキュメント・デプロイ定義（実行イメージには不要）
+tests
+README.md
+Dockerfile
+.dockerignore
+docker-compose.yml
+render.yaml
+
+# OS 固有ファイル
+.DS_Store
+Thumbs.db

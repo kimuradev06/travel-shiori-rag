@@ -14,7 +14,7 @@ DEFAULT_SQLITE_DB_PATH = "travel_shiori.db"
 
 def get_db_path() -> str:
     """環境変数 SQLITE_DB_PATH から SQLite ファイルのパスを取得する。"""
-    return os.getenv("SQLITE_DB_PATH", DEFAULT_SQLITE_DB_PATH)
+    return os.getenv("SQLITE_DB_PATH", "").strip() or DEFAULT_SQLITE_DB_PATH
 
 
 def _now_iso() -> str:

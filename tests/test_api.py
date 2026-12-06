@@ -55,6 +55,10 @@ class TravelShioriApiTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {"status": "ok"})
 
+        api_response = self.client.get("/api/health")
+        self.assertEqual(api_response.status_code, 200)
+        self.assertEqual(api_response.json(), {"status": "ok"})
+
     def test_create_get_and_not_found_trip(self) -> None:
         created = self._create_trip(title="金沢グルメ旅", description="海鮮と兼六園")
         self.assertIn("share_id", created)
@@ -341,6 +345,52 @@ class TravelShioriApiTestCase(unittest.TestCase):
             self.assertEqual(self.client.get("/").status_code, 404)
             self.assertEqual(self.client.get("/trips/sample123").status_code, 404)
             self.assertEqual(self.client.get("/assets/index.js").status_code, 404)
+
+    def test_nested_data_directories_are_created_automatically(self) -> None:
+        # 存在しない深い階層の SQLITE_DB_PATH / CHROMA_DB_PATH でも自動作成されて動作すること
+        with tempfile.TemporaryDirectory() as nested_base:
+            nested_sqlite = Path(nested_base) / "app" / "data" / "nested_sqlite" / "shiori.db"
+            nested_chroma = Path(nested_base) / "app" / "data" / "nested_chroma" / "chroma_db"
+            self.assertFalse(nested_sqlite.parent.exists())
+            self.assertFalse(nested_chroma.exists())
+
+            with patch.dict(
+                os.environ,
+                {
+                    "SQLITE_DB_PATH": str(nested_sqlite),
+                    "CHROMA_DB_PATH": str(nested_chroma),
+                    "GEMINI_API_KEY": "",
+                },
+                clear=False,
+            ):
+                with TestClient(app) as nested_client:
+                    self.assertTrue(nested_sqlite.is_file())
+                    self.assertTrue(nested_chroma.is_dir())
+
+                    health_res = nested_client.get("/api/health")
+                    self.assertEqual(health_res.status_code, 200)
+                    self.assertEqual(health_res.json(), {"status": "ok"})
+
+                    trip_res = nested_client.post(
+                        "/api/trips",
+                        json={"title": "ネストパス確認旅行", "description": "自動ディレクトリ作成テスト"},
+                    )
+                    self.assertEqual(trip_res.status_code, 201)
+                    share_id = trip_res.json()["share_id"]
+
+                    note_res = nested_client.post(
+                        f"/api/trips/{share_id}/notes",
+                        json={"content": "空港近くのカフェで朝ごはんを食べる予定。"},
+                    )
+                    self.assertEqual(note_res.status_code, 201)
+
+                    rag_res = nested_client.post(
+                        f"/api/trips/{share_id}/rag/search",
+                        json={"query": "朝ごはんはどこ？"},
+                    )
+                    self.assertEqual(rag_res.status_code, 200)
+                    self.assertEqual(len(rag_res.json()["sources"]), 1)
+                    self.assertIn("空港近くのカフェ", rag_res.json()["sources"][0]["content"])
 
 
 if __name__ == "__main__":
