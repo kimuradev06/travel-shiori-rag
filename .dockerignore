@@ -18,7 +18,6 @@ venv
 *.db
 *.sqlite
 *.sqlite3
-chroma_db
 /data
 
 # フロントエンドの依存関係・ローカルビルド成果物（Docker 内でクリーンに生成する）
@@ -31,10 +30,8 @@ tests
 eval
 README.md
 Dockerfile
-Dockerfile.lambda
 .dockerignore
 docker-compose.yml
-render.yaml
 
 # OS 固有ファイル
 .DS_Store

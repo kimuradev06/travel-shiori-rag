@@ -63,7 +63,7 @@ export default function App() {
 
       <footer className="site-footer">
         <div className="container">
-          <p>旅行のしおり＋RAGアプリ &mdash; React / TypeScript / FastAPI / SQLite / ChromaDB / Gemini</p>
+          <p>旅行のしおり＋RAGアプリ &mdash; React / TypeScript / FastAPI / PostgreSQL (pgvector) / Gemini</p>
         </div>
       </footer>
     </div>

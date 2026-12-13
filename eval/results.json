@@ -6,46 +6,46 @@
     "num_queries": 24,
     "top_k": 3,
     "with_gemini": false,
-    "evaluated_at_utc": "2026-12-13T11:28:59Z"
+    "evaluated_at_utc": "2026-12-13T14:39:49Z"
   },
   "before": {
     "summary": {
-      "search_mode": "vector_only",
+      "search_mode": "substring_baseline",
       "top_k": 3,
       "answerable_count": 18,
       "unanswerable_count": 6,
-      "recall_at_1": 0.5,
-      "recall_at_1_hits": 9,
-      "recall_at_3": 0.7222,
-      "recall_at_3_hits": 13,
-      "mrr_at_3": 0.5926,
+      "recall_at_1": 0.9444,
+      "recall_at_1_hits": 17,
+      "recall_at_3": 1.0,
+      "recall_at_3_hits": 18,
+      "mrr_at_3": 0.963,
       "unanswerable_accuracy": 0.0,
       "unanswerable_correct": 0,
-      "avg_latency_ms": 47.44,
+      "avg_latency_ms": 0.07,
       "categories": {
         "exact": {
           "count": 6,
-          "recall_at_1": 0.5,
-          "recall_at_3": 0.8333,
-          "mrr_at_3": 0.6111,
-          "hits_at_1": 3,
-          "hits_at_3": 5
+          "recall_at_1": 1.0,
+          "recall_at_3": 1.0,
+          "mrr_at_3": 1.0,
+          "hits_at_1": 6,
+          "hits_at_3": 6
         },
         "paraphrase": {
           "count": 6,
-          "recall_at_1": 0.6667,
-          "recall_at_3": 0.6667,
-          "mrr_at_3": 0.6667,
-          "hits_at_1": 4,
-          "hits_at_3": 4
+          "recall_at_1": 0.8333,
+          "recall_at_3": 1.0,
+          "mrr_at_3": 0.8889,
+          "hits_at_1": 5,
+          "hits_at_3": 6
         },
         "detail": {
           "count": 6,
-          "recall_at_1": 0.3333,
-          "recall_at_3": 0.6667,
-          "mrr_at_3": 0.5,
-          "hits_at_1": 2,
-          "hits_at_3": 4
+          "recall_at_1": 1.0,
+          "recall_at_3": 1.0,
+          "mrr_at_3": 1.0,
+          "hits_at_1": 6,
+          "hits_at_3": 6
         },
         "unanswerable": {
           "count": 6,
@@ -64,20 +64,20 @@
           "shinkansen"
         ],
         "retrieved_note_keys": [
-          "budget",
-          "allergy",
-          "shinkansen"
+          "shinkansen",
+          "meeting",
+          "budget"
         ],
         "retrieved_distances": [
-          0.8615,
-          0.8685,
-          0.9304
+          null,
+          null,
+          null
         ],
-        "hit_at_1": false,
+        "hit_at_1": true,
         "hit_at_3": true,
-        "reciprocal_rank": 0.3333,
+        "reciprocal_rank": 1.0,
         "unanswerable_correct": null,
-        "latency_ms": 46.21
+        "latency_ms": 0.06
       },
       {
         "id": "q02",
@@ -89,19 +89,19 @@
         ],
         "retrieved_note_keys": [
           "souvenir",
-          "budget",
-          "emergency"
+          "rainy_plan",
+          "transit"
         ],
         "retrieved_distances": [
-          0.821,
-          0.9017,
-          0.9293
+          null,
+          null,
+          null
         ],
         "hit_at_1": true,
         "hit_at_3": true,
         "reciprocal_rank": 1.0,
         "unanswerable_correct": null,
-        "latency_ms": 46.17
+        "latency_ms": 0.06
       },
       {
         "id": "q03",
@@ -112,20 +112,20 @@
           "hotel_checkin"
         ],
         "retrieved_note_keys": [
-          "emergency",
+          "hotel_checkin",
           "locker",
-          "hotel_checkin"
+          "hotel_cancel"
         ],
         "retrieved_distances": [
-          0.6615,
-          0.7079,
-          0.736
+          null,
+          null,
+          null
         ],
-        "hit_at_1": false,
+        "hit_at_1": true,
         "hit_at_3": true,
-        "reciprocal_rank": 0.3333,
+        "reciprocal_rank": 1.0,
         "unanswerable_correct": null,
-        "latency_ms": 51.07
+        "latency_ms": 0.07
       },
       {
         "id": "q04",
@@ -138,18 +138,18 @@
         "retrieved_note_keys": [
           "dinner_day1",
           "allergy",
-          "rainy_plan"
+          "shinkansen"
         ],
         "retrieved_distances": [
-          0.5233,
-          0.853,
-          0.874
+          null,
+          null,
+          null
         ],
         "hit_at_1": true,
         "hit_at_3": true,
         "reciprocal_rank": 1.0,
         "unanswerable_correct": null,
-        "latency_ms": 46.63
+        "latency_ms": 0.08
       },
       {
         "id": "q05",
@@ -161,19 +161,19 @@
         ],
         "retrieved_note_keys": [
           "locker",
-          "rainy_plan",
-          "hotel_cancel"
+          "shinkansen",
+          "souvenir"
         ],
         "retrieved_distances": [
-          0.493,
-          0.7457,
-          0.8193
+          null,
+          null,
+          null
         ],
         "hit_at_1": true,
         "hit_at_3": true,
         "reciprocal_rank": 1.0,
         "unanswerable_correct": null,
-        "latency_ms": 46.49
+        "latency_ms": 0.07
       },
       {
         "id": "q06",
@@ -184,20 +184,20 @@
           "temple_hours"
         ],
         "retrieved_note_keys": [
+          "temple_hours",
           "emergency",
-          "allergy",
-          "meeting"
+          "packing_extra"
         ],
         "retrieved_distances": [
-          0.7345,
-          0.7422,
-          0.8309
+          null,
+          null,
+          null
         ],
-        "hit_at_1": false,
-        "hit_at_3": false,
-        "reciprocal_rank": 0.0,
+        "hit_at_1": true,
+        "hit_at_3": true,
+        "reciprocal_rank": 1.0,
         "unanswerable_correct": null,
-        "latency_ms": 47.4
+        "latency_ms": 0.07
       },
       {
         "id": "q07",
@@ -208,20 +208,20 @@
           "rainy_plan"
         ],
         "retrieved_note_keys": [
-          "allergy",
-          "emergency",
-          "meeting"
+          "rainy_plan",
+          "matcha_cafe",
+          "wifi_power"
         ],
         "retrieved_distances": [
-          0.8434,
-          0.8719,
-          0.9344
+          null,
+          null,
+          null
         ],
-        "hit_at_1": false,
-        "hit_at_3": false,
-        "reciprocal_rank": 0.0,
+        "hit_at_1": true,
+        "hit_at_3": true,
+        "reciprocal_rank": 1.0,
         "unanswerable_correct": null,
-        "latency_ms": 45.32
+        "latency_ms": 0.07
       },
       {
         "id": "q08",
@@ -233,19 +233,19 @@
         ],
         "retrieved_note_keys": [
           "hotel_cancel",
-          "hotel_checkin",
-          "allergy"
+          "rental_kimono",
+          "hotel_checkin"
         ],
         "retrieved_distances": [
-          0.6861,
-          0.726,
-          0.7774
+          null,
+          null,
+          null
         ],
         "hit_at_1": true,
         "hit_at_3": true,
         "reciprocal_rank": 1.0,
         "unanswerable_correct": null,
-        "latency_ms": 44.67
+        "latency_ms": 0.08
       },
       {
         "id": "q09",
@@ -258,18 +258,18 @@
         "retrieved_note_keys": [
           "budget",
           "hotel_cancel",
-          "allergy"
+          "rainy_plan"
         ],
         "retrieved_distances": [
-          0.7684,
-          0.8864,
-          0.9365
+          null,
+          null,
+          null
         ],
         "hit_at_1": true,
         "hit_at_3": true,
         "reciprocal_rank": 1.0,
         "unanswerable_correct": null,
-        "latency_ms": 44.65
+        "latency_ms": 0.07
       },
       {
         "id": "q10",
@@ -281,19 +281,19 @@
         ],
         "retrieved_note_keys": [
           "transit",
-          "emergency",
-          "budget"
+          "souvenir",
+          "locker"
         ],
         "retrieved_distances": [
-          0.6411,
-          0.7599,
-          0.8352
+          null,
+          null,
+          null
         ],
         "hit_at_1": true,
         "hit_at_3": true,
         "reciprocal_rank": 1.0,
         "unanswerable_correct": null,
-        "latency_ms": 46.92
+        "latency_ms": 0.07
       },
       {
         "id": "q11",
@@ -304,20 +304,20 @@
           "rental_kimono"
         ],
         "retrieved_note_keys": [
-          "emergency",
-          "budget",
-          "meeting"
+          "meeting",
+          "rainy_plan",
+          "rental_kimono"
         ],
         "retrieved_distances": [
-          0.8415,
-          0.9654,
-          1.0734
+          null,
+          null,
+          null
         ],
         "hit_at_1": false,
-        "hit_at_3": false,
-        "reciprocal_rank": 0.0,
+        "hit_at_3": true,
+        "reciprocal_rank": 0.3333,
         "unanswerable_correct": null,
-        "latency_ms": 49.05
+        "latency_ms": 0.07
       },
       {
         "id": "q12",
@@ -329,19 +329,19 @@
         ],
         "retrieved_note_keys": [
           "wifi_power",
-          "allergy",
-          "meeting"
+          "rainy_plan",
+          "allergy"
         ],
         "retrieved_distances": [
-          0.9811,
-          0.9871,
-          1.0659
+          null,
+          null,
+          null
         ],
         "hit_at_1": true,
         "hit_at_3": true,
         "reciprocal_rank": 1.0,
         "unanswerable_correct": null,
-        "latency_ms": 46.25
+        "latency_ms": 0.07
       },
       {
         "id": "q13",
@@ -352,20 +352,20 @@
           "meeting"
         ],
         "retrieved_note_keys": [
-          "rental_kimono",
           "meeting",
-          "transit"
+          "hotel_checkin",
+          "dinner_day1"
         ],
         "retrieved_distances": [
-          0.5131,
-          0.514,
-          0.7869
+          null,
+          null,
+          null
         ],
-        "hit_at_1": false,
+        "hit_at_1": true,
         "hit_at_3": true,
-        "reciprocal_rank": 0.5,
+        "reciprocal_rank": 1.0,
         "unanswerable_correct": null,
-        "latency_ms": 46.37
+        "latency_ms": 0.06
       },
       {
         "id": "q14",
@@ -377,19 +377,19 @@
         ],
         "retrieved_note_keys": [
           "allergy",
-          "budget",
-          "rainy_plan"
+          "packing_extra",
+          "hotel_checkin"
         ],
         "retrieved_distances": [
-          0.7495,
-          0.8177,
-          0.8694
+          null,
+          null,
+          null
         ],
         "hit_at_1": true,
         "hit_at_3": true,
         "reciprocal_rank": 1.0,
         "unanswerable_correct": null,
-        "latency_ms": 49.33
+        "latency_ms": 0.07
       },
       {
         "id": "q15",
@@ -400,20 +400,20 @@
           "lunch_day2"
         ],
         "retrieved_note_keys": [
-          "budget",
           "lunch_day2",
+          "matcha_cafe",
           "rainy_plan"
         ],
         "retrieved_distances": [
-          0.6815,
-          0.7003,
-          0.7696
+          null,
+          null,
+          null
         ],
-        "hit_at_1": false,
+        "hit_at_1": true,
         "hit_at_3": true,
-        "reciprocal_rank": 0.5,
+        "reciprocal_rank": 1.0,
         "unanswerable_correct": null,
-        "latency_ms": 47.15
+        "latency_ms": 0.07
       },
       {
         "id": "q16",
@@ -424,20 +424,20 @@
           "matcha_cafe"
         ],
         "retrieved_note_keys": [
-          "emergency",
-          "allergy",
-          "budget"
+          "matcha_cafe",
+          "lunch_day2",
+          "rental_kimono"
         ],
         "retrieved_distances": [
-          0.7573,
-          0.8847,
-          0.8853
+          null,
+          null,
+          null
         ],
-        "hit_at_1": false,
-        "hit_at_3": false,
-        "reciprocal_rank": 0.0,
+        "hit_at_1": true,
+        "hit_at_3": true,
+        "reciprocal_rank": 1.0,
         "unanswerable_correct": null,
-        "latency_ms": 47.35
+        "latency_ms": 0.07
       },
       {
         "id": "q17",
@@ -448,20 +448,20 @@
           "packing_extra"
         ],
         "retrieved_note_keys": [
-          "allergy",
-          "budget",
-          "emergency"
+          "packing_extra",
+          "souvenir",
+          "budget"
         ],
         "retrieved_distances": [
-          0.7794,
-          0.808,
-          0.8642
+          null,
+          null,
+          null
         ],
-        "hit_at_1": false,
-        "hit_at_3": false,
-        "reciprocal_rank": 0.0,
+        "hit_at_1": true,
+        "hit_at_3": true,
+        "reciprocal_rank": 1.0,
         "unanswerable_correct": null,
-        "latency_ms": 48.26
+        "latency_ms": 0.07
       },
       {
         "id": "q18",
@@ -473,19 +473,19 @@
         ],
         "retrieved_note_keys": [
           "emergency",
-          "wifi_power",
-          "locker"
+          "souvenir",
+          "rainy_plan"
         ],
         "retrieved_distances": [
-          0.7988,
-          0.9821,
-          0.9866
+          null,
+          null,
+          null
         ],
         "hit_at_1": true,
         "hit_at_3": true,
         "reciprocal_rank": 1.0,
         "unanswerable_correct": null,
-        "latency_ms": 47.03
+        "latency_ms": 0.08
       },
       {
         "id": "q19",
@@ -494,20 +494,20 @@
         "answerable": false,
         "expected_note_keys": [],
         "retrieved_note_keys": [
-          "emergency",
-          "meeting",
-          "rental_kimono"
+          "hotel_checkin",
+          "hotel_cancel",
+          "emergency"
         ],
         "retrieved_distances": [
-          0.7658,
-          0.817,
-          0.9076
+          null,
+          null,
+          null
         ],
         "hit_at_1": null,
         "hit_at_3": null,
         "reciprocal_rank": null,
         "unanswerable_correct": false,
-        "latency_ms": 46.55
+        "latency_ms": 0.07
       },
       {
         "id": "q20",
@@ -517,19 +517,19 @@
         "expected_note_keys": [],
         "retrieved_note_keys": [
           "budget",
-          "allergy",
-          "dinner_day1"
+          "shinkansen",
+          "meeting"
         ],
         "retrieved_distances": [
-          0.7562,
-          0.907,
-          0.9619
+          null,
+          null,
+          null
         ],
         "hit_at_1": null,
         "hit_at_3": null,
         "reciprocal_rank": null,
         "unanswerable_correct": false,
-        "latency_ms": 48.44
+        "latency_ms": 0.06
       },
       {
         "id": "q21",
@@ -538,20 +538,20 @@
         "answerable": false,
         "expected_note_keys": [],
         "retrieved_note_keys": [
-          "locker",
-          "emergency",
-          "allergy"
+          "meeting",
+          "shinkansen",
+          "hotel_checkin"
         ],
         "retrieved_distances": [
-          0.8529,
-          0.9071,
-          0.9239
+          null,
+          null,
+          null
         ],
         "hit_at_1": null,
         "hit_at_3": null,
         "reciprocal_rank": null,
         "unanswerable_correct": false,
-        "latency_ms": 48.93
+        "latency_ms": 0.06
       },
       {
         "id": "q22",
@@ -560,20 +560,20 @@
         "answerable": false,
         "expected_note_keys": [],
         "retrieved_note_keys": [
-          "allergy",
+          "rental_kimono",
           "emergency",
-          "wifi_power"
+          "meeting"
         ],
         "retrieved_distances": [
-          0.7485,
-          0.7871,
-          0.8791
+          null,
+          null,
+          null
         ],
         "hit_at_1": null,
         "hit_at_3": null,
         "reciprocal_rank": null,
         "unanswerable_correct": false,
-        "latency_ms": 49.44
+        "latency_ms": 0.06
       },
       {
         "id": "q23",
@@ -582,20 +582,20 @@
         "answerable": false,
         "expected_note_keys": [],
         "retrieved_note_keys": [
-          "meeting",
           "rainy_plan",
-          "allergy"
+          "matcha_cafe",
+          "transit"
         ],
         "retrieved_distances": [
-          0.794,
-          0.81,
-          0.8274
+          null,
+          null,
+          null
         ],
         "hit_at_1": null,
         "hit_at_3": null,
         "reciprocal_rank": null,
         "unanswerable_correct": false,
-        "latency_ms": 47.23
+        "latency_ms": 0.07
       },
       {
         "id": "q24",
@@ -604,20 +604,20 @@
         "answerable": false,
         "expected_note_keys": [],
         "retrieved_note_keys": [
-          "locker",
-          "allergy",
-          "rainy_plan"
+          "wifi_power",
+          "rainy_plan",
+          "shinkansen"
         ],
         "retrieved_distances": [
-          0.9944,
-          1.0124,
-          1.0572
+          null,
+          null,
+          null
         ],
         "hit_at_1": null,
         "hit_at_3": null,
         "reciprocal_rank": null,
         "unanswerable_correct": false,
-        "latency_ms": 51.55
+        "latency_ms": 0.07
       }
     ]
   },
@@ -634,7 +634,7 @@
       "mrr_at_3": 1.0,
       "unanswerable_accuracy": 1.0,
       "unanswerable_correct": 6,
-      "avg_latency_ms": 45.9,
+      "avg_latency_ms": 1.1,
       "categories": {
         "exact": {
           "count": 6,
@@ -678,19 +678,19 @@
         ],
         "retrieved_note_keys": [
           "shinkansen",
-          "budget",
-          "meeting"
+          "meeting",
+          "budget"
         ],
         "retrieved_distances": [
-          0.9304,
-          0.8615,
-          1.0378
+          null,
+          null,
+          null
         ],
         "hit_at_1": true,
         "hit_at_3": true,
         "reciprocal_rank": 1.0,
         "unanswerable_correct": null,
-        "latency_ms": 54.23
+        "latency_ms": 1.07
       },
       {
         "id": "q02",
@@ -705,14 +705,14 @@
           "transit"
         ],
         "retrieved_distances": [
-          0.821,
-          1.0859
+          null,
+          null
         ],
         "hit_at_1": true,
         "hit_at_3": true,
         "reciprocal_rank": 1.0,
         "unanswerable_correct": null,
-        "latency_ms": 45.89
+        "latency_ms": 1.04
       },
       {
         "id": "q03",
@@ -727,14 +727,14 @@
           "locker"
         ],
         "retrieved_distances": [
-          0.736,
-          0.7079
+          null,
+          null
         ],
         "hit_at_1": true,
         "hit_at_3": true,
         "reciprocal_rank": 1.0,
         "unanswerable_correct": null,
-        "latency_ms": 47.45
+        "latency_ms": 1.07
       },
       {
         "id": "q04",
@@ -748,13 +748,13 @@
           "dinner_day1"
         ],
         "retrieved_distances": [
-          0.5233
+          null
         ],
         "hit_at_1": true,
         "hit_at_3": true,
         "reciprocal_rank": 1.0,
         "unanswerable_correct": null,
-        "latency_ms": 45.99
+        "latency_ms": 1.08
       },
       {
         "id": "q05",
@@ -769,14 +769,14 @@
           "hotel_cancel"
         ],
         "retrieved_distances": [
-          0.493,
-          0.8193
+          null,
+          null
         ],
         "hit_at_1": true,
         "hit_at_3": true,
         "reciprocal_rank": 1.0,
         "unanswerable_correct": null,
-        "latency_ms": 45.91
+        "latency_ms": 1.06
       },
       {
         "id": "q06",
@@ -790,13 +790,13 @@
           "temple_hours"
         ],
         "retrieved_distances": [
-          0.8722
+          null
         ],
         "hit_at_1": true,
         "hit_at_3": true,
         "reciprocal_rank": 1.0,
         "unanswerable_correct": null,
-        "latency_ms": 45.43
+        "latency_ms": 1.04
       },
       {
         "id": "q07",
@@ -810,13 +810,13 @@
           "rainy_plan"
         ],
         "retrieved_distances": [
-          1.1132
+          null
         ],
         "hit_at_1": true,
         "hit_at_3": true,
         "reciprocal_rank": 1.0,
         "unanswerable_correct": null,
-        "latency_ms": 45.61
+        "latency_ms": 1.02
       },
       {
         "id": "q08",
@@ -830,13 +830,13 @@
           "hotel_cancel"
         ],
         "retrieved_distances": [
-          0.6861
+          null
         ],
         "hit_at_1": true,
         "hit_at_3": true,
         "reciprocal_rank": 1.0,
         "unanswerable_correct": null,
-        "latency_ms": 45.63
+        "latency_ms": 2.18
       },
       {
         "id": "q09",
@@ -850,13 +850,13 @@
           "budget"
         ],
         "retrieved_distances": [
-          0.7684
+          null
         ],
         "hit_at_1": true,
         "hit_at_3": true,
         "reciprocal_rank": 1.0,
         "unanswerable_correct": null,
-        "latency_ms": 45.85
+        "latency_ms": 1.11
       },
       {
         "id": "q10",
@@ -870,13 +870,13 @@
           "transit"
         ],
         "retrieved_distances": [
-          0.6411
+          null
         ],
         "hit_at_1": true,
         "hit_at_3": true,
         "reciprocal_rank": 1.0,
         "unanswerable_correct": null,
-        "latency_ms": 45.82
+        "latency_ms": 1.08
       },
       {
         "id": "q11",
@@ -890,13 +890,13 @@
           "rental_kimono"
         ],
         "retrieved_distances": [
-          1.2263
+          null
         ],
         "hit_at_1": true,
         "hit_at_3": true,
         "reciprocal_rank": 1.0,
         "unanswerable_correct": null,
-        "latency_ms": 45.63
+        "latency_ms": 1.07
       },
       {
         "id": "q12",
@@ -910,13 +910,13 @@
           "wifi_power"
         ],
         "retrieved_distances": [
-          0.9811
+          null
         ],
         "hit_at_1": true,
         "hit_at_3": true,
         "reciprocal_rank": 1.0,
         "unanswerable_correct": null,
-        "latency_ms": 45.5
+        "latency_ms": 1.03
       },
       {
         "id": "q13",
@@ -931,14 +931,14 @@
           "rental_kimono"
         ],
         "retrieved_distances": [
-          0.514,
-          0.5131
+          null,
+          null
         ],
         "hit_at_1": true,
         "hit_at_3": true,
         "reciprocal_rank": 1.0,
         "unanswerable_correct": null,
-        "latency_ms": 44.37
+        "latency_ms": 1.03
       },
       {
         "id": "q14",
@@ -952,13 +952,13 @@
           "allergy"
         ],
         "retrieved_distances": [
-          0.7495
+          null
         ],
         "hit_at_1": true,
         "hit_at_3": true,
         "reciprocal_rank": 1.0,
         "unanswerable_correct": null,
-        "latency_ms": 44.65
+        "latency_ms": 1.05
       },
       {
         "id": "q15",
@@ -973,14 +973,14 @@
           "matcha_cafe"
         ],
         "retrieved_distances": [
-          0.7003,
-          1.0457
+          null,
+          null
         ],
         "hit_at_1": true,
         "hit_at_3": true,
         "reciprocal_rank": 1.0,
         "unanswerable_correct": null,
-        "latency_ms": 45.78
+        "latency_ms": 1.01
       },
       {
         "id": "q16",
@@ -994,13 +994,13 @@
           "matcha_cafe"
         ],
         "retrieved_distances": [
-          0.9493
+          null
         ],
         "hit_at_1": true,
         "hit_at_3": true,
         "reciprocal_rank": 1.0,
         "unanswerable_correct": null,
-        "latency_ms": 45.1
+        "latency_ms": 1.03
       },
       {
         "id": "q17",
@@ -1014,13 +1014,13 @@
           "packing_extra"
         ],
         "retrieved_distances": [
-          1.0813
+          null
         ],
         "hit_at_1": true,
         "hit_at_3": true,
         "reciprocal_rank": 1.0,
         "unanswerable_correct": null,
-        "latency_ms": 45.12
+        "latency_ms": 1.07
       },
       {
         "id": "q18",
@@ -1034,13 +1034,13 @@
           "emergency"
         ],
         "retrieved_distances": [
-          0.7988
+          null
         ],
         "hit_at_1": true,
         "hit_at_3": true,
         "reciprocal_rank": 1.0,
         "unanswerable_correct": null,
-        "latency_ms": 45.85
+        "latency_ms": 1.05
       },
       {
         "id": "q19",
@@ -1054,7 +1054,7 @@
         "hit_at_3": null,
         "reciprocal_rank": null,
         "unanswerable_correct": true,
-        "latency_ms": 45.74
+        "latency_ms": 1.04
       },
       {
         "id": "q20",
@@ -1068,7 +1068,7 @@
         "hit_at_3": null,
         "reciprocal_rank": null,
         "unanswerable_correct": true,
-        "latency_ms": 45.16
+        "latency_ms": 1.03
       },
       {
         "id": "q21",
@@ -1082,7 +1082,7 @@
         "hit_at_3": null,
         "reciprocal_rank": null,
         "unanswerable_correct": true,
-        "latency_ms": 45.05
+        "latency_ms": 1.0
       },
       {
         "id": "q22",
@@ -1096,7 +1096,7 @@
         "hit_at_3": null,
         "reciprocal_rank": null,
         "unanswerable_correct": true,
-        "latency_ms": 45.48
+        "latency_ms": 1.04
       },
       {
         "id": "q23",
@@ -1110,7 +1110,7 @@
         "hit_at_3": null,
         "reciprocal_rank": null,
         "unanswerable_correct": true,
-        "latency_ms": 45.58
+        "latency_ms": 1.04
       },
       {
         "id": "q24",
@@ -1124,82 +1124,11 @@
         "hit_at_3": null,
         "reciprocal_rank": null,
         "unanswerable_correct": true,
-        "latency_ms": 44.86
+        "latency_ms": 1.04
       }
     ]
   },
   "improved_examples": [
-    {
-      "id": "q01",
-      "category": "exact",
-      "query": "行きに乗る新幹線はのぞみ何号？",
-      "answerable": true,
-      "expected_note_keys": [
-        "shinkansen"
-      ],
-      "before_keys": [
-        "budget",
-        "allergy",
-        "shinkansen"
-      ],
-      "after_keys": [
-        "shinkansen",
-        "budget",
-        "meeting"
-      ]
-    },
-    {
-      "id": "q03",
-      "category": "exact",
-      "query": "ホテルカンラ京都のチェックインは何時から？",
-      "answerable": true,
-      "expected_note_keys": [
-        "hotel_checkin"
-      ],
-      "before_keys": [
-        "emergency",
-        "locker",
-        "hotel_checkin"
-      ],
-      "after_keys": [
-        "hotel_checkin",
-        "locker"
-      ]
-    },
-    {
-      "id": "q06",
-      "category": "exact",
-      "query": "永観堂の夜間拝観ライトアップは何時まで受付？",
-      "answerable": true,
-      "expected_note_keys": [
-        "temple_hours"
-      ],
-      "before_keys": [
-        "emergency",
-        "allergy",
-        "meeting"
-      ],
-      "after_keys": [
-        "temple_hours"
-      ]
-    },
-    {
-      "id": "q07",
-      "category": "paraphrase",
-      "query": "天気が悪くて雨が降ったらどこに行く？",
-      "answerable": true,
-      "expected_note_keys": [
-        "rainy_plan"
-      ],
-      "before_keys": [
-        "allergy",
-        "emergency",
-        "meeting"
-      ],
-      "after_keys": [
-        "rainy_plan"
-      ]
-    },
     {
       "id": "q11",
       "category": "paraphrase",
@@ -1209,82 +1138,12 @@
         "rental_kimono"
       ],
       "before_keys": [
-        "emergency",
-        "budget",
-        "meeting"
+        "meeting",
+        "rainy_plan",
+        "rental_kimono"
       ],
       "after_keys": [
         "rental_kimono"
-      ]
-    },
-    {
-      "id": "q13",
-      "category": "detail",
-      "query": "1日目の集合場所と時間はどこ？",
-      "answerable": true,
-      "expected_note_keys": [
-        "meeting"
-      ],
-      "before_keys": [
-        "rental_kimono",
-        "meeting",
-        "transit"
-      ],
-      "after_keys": [
-        "meeting",
-        "rental_kimono"
-      ]
-    },
-    {
-      "id": "q15",
-      "category": "detail",
-      "query": "嵐山での昼食やカフェの候補は何だった？",
-      "answerable": true,
-      "expected_note_keys": [
-        "lunch_day2"
-      ],
-      "before_keys": [
-        "budget",
-        "lunch_day2",
-        "rainy_plan"
-      ],
-      "after_keys": [
-        "lunch_day2",
-        "matcha_cafe"
-      ]
-    },
-    {
-      "id": "q16",
-      "category": "detail",
-      "query": "祇園の抹茶パフェは何時ごろ行くと空いてる？",
-      "answerable": true,
-      "expected_note_keys": [
-        "matcha_cafe"
-      ],
-      "before_keys": [
-        "emergency",
-        "allergy",
-        "budget"
-      ],
-      "after_keys": [
-        "matcha_cafe"
-      ]
-    },
-    {
-      "id": "q17",
-      "category": "detail",
-      "query": "冷え込み対策の防寒着や靴など持ち物の注意点は？",
-      "answerable": true,
-      "expected_note_keys": [
-        "packing_extra"
-      ],
-      "before_keys": [
-        "allergy",
-        "budget",
-        "emergency"
-      ],
-      "after_keys": [
-        "packing_extra"
       ]
     },
     {
@@ -1294,9 +1153,9 @@
       "answerable": false,
       "expected_note_keys": [],
       "before_keys": [
-        "emergency",
-        "meeting",
-        "rental_kimono"
+        "hotel_checkin",
+        "hotel_cancel",
+        "emergency"
       ],
       "after_keys": []
     },
@@ -1308,8 +1167,8 @@
       "expected_note_keys": [],
       "before_keys": [
         "budget",
-        "allergy",
-        "dinner_day1"
+        "shinkansen",
+        "meeting"
       ],
       "after_keys": []
     },
@@ -1320,9 +1179,9 @@
       "answerable": false,
       "expected_note_keys": [],
       "before_keys": [
-        "locker",
-        "emergency",
-        "allergy"
+        "meeting",
+        "shinkansen",
+        "hotel_checkin"
       ],
       "after_keys": []
     },
@@ -1333,9 +1192,9 @@
       "answerable": false,
       "expected_note_keys": [],
       "before_keys": [
-        "allergy",
+        "rental_kimono",
         "emergency",
-        "wifi_power"
+        "meeting"
       ],
       "after_keys": []
     },
@@ -1346,9 +1205,9 @@
       "answerable": false,
       "expected_note_keys": [],
       "before_keys": [
-        "meeting",
         "rainy_plan",
-        "allergy"
+        "matcha_cafe",
+        "transit"
       ],
       "after_keys": []
     },
@@ -1359,11 +1218,29 @@
       "answerable": false,
       "expected_note_keys": [],
       "before_keys": [
-        "locker",
-        "allergy",
-        "rainy_plan"
+        "wifi_power",
+        "rainy_plan",
+        "shinkansen"
       ],
       "after_keys": []
     }
-  ]
+  ],
+  "historical_step6": {
+    "before_chroma_vector_only": {
+      "label": "Step 6 Before: ChromaDB (`all-MiniLM-L6-v2`) のみ・しきい値なし",
+      "recall_at_1": 0.5,
+      "recall_at_3": 0.722,
+      "mrr_at_3": 0.593,
+      "unanswerable_accuracy": 0.0,
+      "avg_latency_ms": 47.44
+    },
+    "after_chroma_hybrid": {
+      "label": "Step 6 After: ChromaDB (`all-MiniLM-L6-v2`) + 日本語 BM25 + RRF + しきい値",
+      "recall_at_1": 1.0,
+      "recall_at_3": 1.0,
+      "mrr_at_3": 1.0,
+      "unanswerable_accuracy": 1.0,
+      "avg_latency_ms": 45.9
+    }
+  }
 }

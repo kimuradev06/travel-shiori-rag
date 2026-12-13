@@ -6,7 +6,7 @@ interface RagSectionProps {
   shareId: string;
 }
 
-/** 旅行メモに質問（ChromaDB + Gemini RAG 検索）セクション */
+/** 旅行メモに質問（ハイブリッド RAG + Gemini 検索）セクション */
 export function RagSection({ shareId }: RagSectionProps) {
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(false);
@@ -42,7 +42,7 @@ export function RagSection({ shareId }: RagSectionProps) {
       <div className="section-header">
         <div className="section-title-group">
           <h2>旅行メモに質問（RAG 検索）</h2>
-          <span className="tech-badge tech-badge-ai">ChromaDB + Gemini</span>
+          <span className="tech-badge tech-badge-ai">ハイブリッド RAG + Gemini</span>
         </div>
       </div>
       <p className="section-desc">

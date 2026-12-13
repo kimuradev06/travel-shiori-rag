@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from contextlib import contextmanager
 from datetime import datetime, timezone
+import json
 import logging
 import math
 import os
@@ -79,17 +80,50 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def format_vector_literal(embedding: Sequence[float]) -> str:
-    """数値ベクトルを pgvector 用の文字列表現 '[0.1,0.2,...]' に整形する。"""
-    values: list[str] = []
+def _validate_embedding(embedding: Sequence[float]) -> list[float]:
+    """埋め込みベクトルが有限値かつ空でないことを検証し float リストへ変換する。"""
+    values: list[float] = []
     for raw in embedding:
         val = float(raw)
         if not math.isfinite(val):
             raise ValueError("埋め込みベクトルに有限でない値（NaN / Inf）が含まれています。")
-        values.append(repr(val))
+        values.append(val)
     if not values:
         raise ValueError("埋め込みベクトルが空です。")
-    return "[" + ",".join(values) + "]"
+    return values
+
+
+def format_vector_literal(embedding: Sequence[float]) -> str:
+    """数値ベクトルを pgvector 用の文字列表現 '[0.1,0.2,...]' に整形する。"""
+    values = _validate_embedding(embedding)
+    return "[" + ",".join(repr(val) for val in values) + "]"
+
+
+def _serialize_embedding_json(embedding: Sequence[float]) -> str:
+    """SQLite の embedding TEXT カラム用に埋め込みベクトルを JSON 文字列化する。"""
+    return json.dumps(_validate_embedding(embedding), separators=(",", ":"))
+
+
+def _deserialize_embedding_json(raw: Any) -> list[float] | None:
+    """SQLite の embedding TEXT カラムから数値ベクトルを復元する（未設定・破損時は None）。"""
+    if raw is None or raw == "":
+        return None
+    try:
+        parsed = json.loads(str(raw))
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(parsed, list) or not parsed:
+        return None
+    result: list[float] = []
+    for item in parsed:
+        try:
+            val = float(item)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(val):
+            return None
+        result.append(val)
+    return result
 
 
 def _serialize_row(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -225,11 +259,19 @@ def init_db() -> None:
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 trip_id INTEGER NOT NULL,
                 content TEXT NOT NULL,
+                embedding TEXT,
                 created_at TEXT NOT NULL,
                 FOREIGN KEY (trip_id) REFERENCES trips(id) ON DELETE CASCADE
             );
             """
         )
+        # 既存 SQLite ファイルとの後方互換: embedding カラムが無ければ安全に追加する
+        existing_cols = {
+            str(row["name"])
+            for row in conn.execute("PRAGMA table_info(notes)").fetchall()
+        }
+        if "embedding" not in existing_cols:
+            conn.execute("ALTER TABLE notes ADD COLUMN embedding TEXT;")
 
 
 def _row_to_packing_item(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -611,8 +653,8 @@ def create_note(
 ) -> dict[str, Any]:
     """自由メモを保存して返す。上限に達している場合は TripItemLimitError を送出する。
 
-    PostgreSQL モードでは本文と埋め込みベクトル（embedding）を単一の INSERT で
-    原子的に保存し、ChromaDB とのデータ不整合を根本から解消する。
+    PostgreSQL（pgvector `vector(384)`）・SQLite（任意 JSON `TEXT`）のどちらでも
+    本文と埋め込みベクトル（任意・未設定時は NULL）を単一 INSERT で原子的に保存する。
     """
     created_at = _now_iso()
     if is_postgres_enabled():
@@ -636,6 +678,7 @@ def create_note(
             ).fetchone()
             return _serialize_row(row)
 
+    embedding_json = _serialize_embedding_json(embedding) if embedding is not None else None
     with get_connection() as conn:
         count_row = conn.execute(
             "SELECT COUNT(*) AS cnt FROM notes WHERE trip_id = ?",
@@ -647,10 +690,10 @@ def create_note(
             )
         cursor = conn.execute(
             """
-            INSERT INTO notes (trip_id, content, created_at)
-            VALUES (?, ?, ?)
+            INSERT INTO notes (trip_id, content, embedding, created_at)
+            VALUES (?, ?, ?, ?)
             """,
-            (trip_id, content, created_at),
+            (trip_id, content, embedding_json, created_at),
         )
         row = conn.execute(
             "SELECT * FROM notes WHERE id = ?",
@@ -659,11 +702,30 @@ def create_note(
         return _serialize_row(row)
 
 
-def delete_note(trip_id: int, note_id: int) -> bool:
-    """指定したしおりに属する自由メモを削除する。削除できたら True。
+def list_notes_with_embeddings(trip_id: int) -> list[dict[str, Any]]:
+    """SQLite モードで指定した trip_id の自由メモと任意の埋め込みベクトルを取得する。"""
+    with get_connection() as conn:
+        rows = conn.execute(
+            """
+            SELECT id AS note_id, content, embedding
+            FROM notes
+            WHERE trip_id = ?
+            ORDER BY id ASC
+            """,
+            (trip_id,),
+        ).fetchall()
+    return [
+        {
+            "note_id": int(row["note_id"]),
+            "content": str(row["content"]),
+            "embedding": _deserialize_embedding_json(row["embedding"]),
+        }
+        for row in rows
+    ]
 
-    PostgreSQL モードでは単一の DELETE でメモ本文と埋め込みベクトルを同時に削除する。
-    """
+
+def delete_note(trip_id: int, note_id: int) -> bool:
+    """指定したしおりに属する自由メモを削除する（本文と埋め込みベクトルを同時削除）。"""
     if is_postgres_enabled():
         with get_pg_connection() as conn:
             cursor = conn.execute(
@@ -685,20 +747,21 @@ def search_notes_by_vector(
     query_embedding: Sequence[float],
     limit: int | None = None,
 ) -> list[dict[str, Any]]:
-    """PostgreSQL + pgvector で指定した trip_id のメモをコサイン距離（<=>）昇順で取得する。"""
+    """PostgreSQL + pgvector で指定した trip_id のメモをコサイン距離（<=>）昇順で取得する。
+
+    `AND embedding IS NOT NULL` を明示することで、API キー未設定時に保存された
+    NULL ベクトル行が混在していてもエラーなく安全に検索できる。
+    """
     vector_literal = format_vector_literal(query_embedding)
     base_sql = """
         SELECT
             id AS note_id,
             content,
-            CASE
-                WHEN embedding IS NOT NULL THEN (embedding <=> %s::vector)
-                ELSE NULL
-            END AS distance
+            (embedding <=> %s::vector) AS distance
         FROM notes
         WHERE trip_id = %s
+          AND embedding IS NOT NULL
         ORDER BY
-            (embedding IS NULL) ASC,
             (embedding <=> %s::vector) ASC,
             id ASC
     """

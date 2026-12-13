@@ -1,13 +1,20 @@
 """旅行のしおり＋RAGアプリ：RAG 検索精度の定量評価スクリプト（Before / After 比較）。
 
-標準ライブラリと既存環境のみで実行でき、一時ディレクトリ上の ChromaDB を使用するため
+ChromaDB 不要で、一時ディレクトリ上の軽量 SQLite のみを使って実行できるため、
 本番データやローカル DB を一切汚さずに何度でも再現実行できます。
+
+- オフライン評価（デフォルト）:
+    Before = 単純部分一致ベースライン（しきい値なし・2文字部分一致カウント）
+    After  = 日本語 Sparse BM25 ＋ 関連度しきい値ゲート（`backend.rag.retrieve_notes`）
+- オンライン評価（`--with-gemini` かつ `GEMINI_API_KEY` 設定時）:
+    After  = Gemini Embedding API（384次元）＋ 日本語 Sparse BM25 ＋ RRF ＋ 関連度しきい値ゲート
+             ＋ Gemini 実回答のハルシネーション抑止評価
 
 使い方:
     # オフライン評価（API キー不要・決定的）
     python eval/evaluate_rag.py
 
-    # Gemini 実回答のハルシネーション有無もあわせて評価（GEMINI_API_KEY 設定時）
+    # Gemini Embedding 384次元ハイブリッド＆実回答評価（GEMINI_API_KEY 設定時）
     python eval/evaluate_rag.py --with-gemini
 """
 
@@ -22,6 +29,7 @@ import sys
 import tempfile
 import time
 from typing import Any
+import unicodedata
 
 # リポジトリルートを import パスに追加し、どこから実行しても backend を読み込めるようにする
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -40,6 +48,26 @@ CATEGORY_LABELS: dict[str, str] = {
     "paraphrase": "言い換え・あいまい表現 (paraphrase)",
     "detail": "細部・条件確認 (detail)",
     "unanswerable": "メモに記載なし (unanswerable)",
+}
+
+# Step 6（ChromaDB + ONNX 時代）の実測ベンチマーク記録（進化の比較用アーカイブ）
+HISTORICAL_STEP6_BENCHMARK: dict[str, Any] = {
+    "before_chroma_vector_only": {
+        "label": "Step 6 Before: ChromaDB (`all-MiniLM-L6-v2`) のみ・しきい値なし",
+        "recall_at_1": 0.500,
+        "recall_at_3": 0.722,
+        "mrr_at_3": 0.593,
+        "unanswerable_accuracy": 0.000,
+        "avg_latency_ms": 47.44,
+    },
+    "after_chroma_hybrid": {
+        "label": "Step 6 After: ChromaDB (`all-MiniLM-L6-v2`) + 日本語 BM25 + RRF + しきい値",
+        "recall_at_1": 1.000,
+        "recall_at_3": 1.000,
+        "mrr_at_3": 1.000,
+        "unanswerable_accuracy": 1.000,
+        "avg_latency_ms": 45.90,
+    },
 }
 
 # Gemini 回答が「メモに記載がない」と適切に断れているかを判定するフレーズ群
@@ -74,25 +102,56 @@ def _ascii_bar(ratio: float, width: int = 24) -> str:
     return "█" * filled + "░" * (width - filled)
 
 
+def _substring_baseline_retrieve(
+    notes: list[dict[str, Any]],
+    query: str,
+    top_k: int,
+) -> list[dict[str, Any]]:
+    """Before ベースライン：単純な部分一致カウント（ストップワード除去・IDF・しきい値なし）。
+
+    質問文を単純に 2 文字スライディング窓で分割し、メモ本文に何個含まれるかだけで
+    上位 top_k 件を無条件に返す素朴な検索（しきい値ゲート無しのため未記載質問でも誤引用する）。
+    """
+    norm_q = unicodedata.normalize("NFKC", query).lower().strip()
+    if not norm_q or not notes:
+        return []
+
+    grams = [norm_q[i : i + 2] for i in range(max(1, len(norm_q) - 1))]
+    scored: list[tuple[int, int, str]] = []
+    for note in notes:
+        content = str(note["content"])
+        norm_doc = unicodedata.normalize("NFKC", content).lower()
+        overlap = sum(1 for g in grams if g in norm_doc)
+        scored.append((overlap, int(note["id"]), content))
+
+    # 重複スコア時は note_id 昇順（単純な並び替え）で上位 top_k 件を必ず返す
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    return [
+        {
+            "note_id": note_id,
+            "content": content,
+            "distance": None,
+        }
+        for _overlap, note_id, content in scored[:top_k]
+    ]
+
+
 def evaluate_mode(
     *,
-    rag_module: Any,
     dataset: dict[str, Any],
     id_to_key: dict[int, str],
     search_mode: str,
+    retrieve_fn: Any,
+    rag_module: Any = None,
+    trip_id: int | None = None,
     top_k: int = EVAL_TOP_K,
     with_gemini: bool = False,
 ) -> dict[str, Any]:
-    """指定した search_mode（vector_only / hybrid）で全質問を実測評価する。"""
+    """指定した検索関数で全質問を実測評価する。"""
     queries = dataset["queries"]
 
-    # 初回推論時の微小なキャッシュ揺らぎを避けるため、計測前に1回だけウォームアップする
-    rag_module.retrieve_notes(
-        share_id=EVAL_SHARE_ID,
-        query="京都旅行の確認",
-        top_k=top_k,
-        search_mode=search_mode,
-    )
+    # 初回実行時の微小なキャッシュ揺らぎを避けるため、計測前に1回ウォームアップする
+    retrieve_fn("京都旅行の確認", top_k)
 
     per_query_results: list[dict[str, Any]] = []
     answerable_r1_hits = 0
@@ -122,12 +181,7 @@ def evaluate_mode(
 
         # 純粋な検索フェーズのレイテンシをミリ秒単位で実測
         t0 = time.perf_counter()
-        sources = rag_module.retrieve_notes(
-            share_id=EVAL_SHARE_ID,
-            query=query,
-            top_k=top_k,
-            search_mode=search_mode,
-        )
+        sources = retrieve_fn(query, top_k)
         latency_ms = (time.perf_counter() - t0) * 1000.0
         latencies_ms.append(latency_ms)
 
@@ -187,13 +241,13 @@ def evaluate_mode(
             "latency_ms": round(latency_ms, 2),
         }
 
-        # オプション: --with-gemini 指定時のみ実際の Gemini 回答も評価
-        if with_gemini:
+        # オプション: --with-gemini 指定時かつ hybrid モードでは実際の Gemini 回答も評価
+        if with_gemini and rag_module is not None and search_mode == "hybrid":
             rag_res = rag_module.search_notes_with_rag(
                 share_id=EVAL_SHARE_ID,
                 query=query,
                 top_k=top_k,
-                search_mode=search_mode,
+                trip_id=trip_id,
             )
             used_gemini = bool(rag_res.get("used_gemini"))
             answer_text = str(rag_res.get("answer", ""))
@@ -256,7 +310,7 @@ def evaluate_mode(
         "categories": category_summary,
     }
 
-    if with_gemini:
+    if with_gemini and search_mode == "hybrid":
         summary["gemini"] = {
             "total_gemini_calls": gemini_calls,
             "unanswerable_safe_abstention_rate": round(
@@ -308,6 +362,7 @@ def render_markdown_report(results: dict[str, Any]) -> str:
     before = results["before"]["summary"]
     after = results["after"]["summary"]
     examples = results["improved_examples"]
+    hist = results.get("historical_step6", HISTORICAL_STEP6_BENCHMARK)
 
     r1_b, r1_a = before["recall_at_1"], after["recall_at_1"]
     r3_b, r3_a = before["recall_at_3"], after["recall_at_3"]
@@ -315,18 +370,24 @@ def render_markdown_report(results: dict[str, Any]) -> str:
     un_b, un_a = before["unanswerable_accuracy"], after["unanswerable_accuracy"]
     lat_b, lat_a = before["avg_latency_ms"], after["avg_latency_ms"]
 
+    after_desc = (
+        "Gemini Embedding API（384次元）＋ 日本語 Sparse BM25 ＋ RRF ＋ 関連度しきい値"
+        if meta["with_gemini"]
+        else "日本語 Sparse BM25 ＋ 関連度しきい値（ChromaDB 廃止・単一 SQLite オフライン動作）"
+    )
+
     lines: list[str] = [
         "# RAG 検索精度 評価レポート（Before / After 実測比較）",
         "",
         f"- **シナリオ**: {meta['scenario']}（自由メモ {meta['num_notes']} 件 / 評価質問 {meta['num_queries']} 問）",
-        f"- **評価対象**: Before = `vector_only`（ChromaDB `all-MiniLM-L6-v2` のみ・しきい値なし） vs After = `hybrid`（Dense Vector + 日本語 Sparse BM25 + RRF 融合 + 関連度しきい値）",
+        f"- **評価対象**: Before = `substring_baseline`（単純部分一致ベースライン・しきい値なし） vs After = `hybrid`（{after_desc}）",
         f"- **評価トップ件数**: `top_k = {meta['top_k']}`",
         f"- **実行日時 (UTC)**: {meta['evaluated_at_utc']}",
-        f"- **Gemini 実回答評価**: {'有効 (`--with-gemini`)' if meta['with_gemini'] else 'オフライン検索評価のみ（API キー不要・決定的）'}",
+        f"- **実行モード**: {'Gemini Embedding 384次元ハイブリッド + 実回答 (`--with-gemini`)' if meta['with_gemini'] else 'オフライン検索評価（API キー・ChromaDB 不要・決定的）'}",
         "",
         "## 1. 総合スコア比較（Before vs After）",
         "",
-        "| 評価指標 | Before (`vector_only`) | After (`hybrid`) | 改善幅 |",
+        "| 評価指標 | Before (`substring_baseline`) | After (`hybrid`) | 改善幅 |",
         "| --- | ---: | ---: | ---: |",
         f"| **Recall@1**（1位に正解メモ） | {_format_pct(r1_b)} ({before['recall_at_1_hits']}/{before['answerable_count']}) | **{_format_pct(r1_a)}** ({after['recall_at_1_hits']}/{after['answerable_count']}) | **{_format_delta_pct(r1_b, r1_a)}** |",
         f"| **Recall@3**（上位3件に正解メモ） | {_format_pct(r3_b)} ({before['recall_at_3_hits']}/{before['answerable_count']}) | **{_format_pct(r3_a)}** ({after['recall_at_3_hits']}/{after['answerable_count']}) | **{_format_delta_pct(r3_b, r3_a)}** |",
@@ -338,9 +399,9 @@ def render_markdown_report(results: dict[str, Any]) -> str:
         "",
         "```mermaid",
         "xychart-beta",
-        '    title "RAG Evaluation: Before (vector_only) vs After (hybrid) [%]"',
+        '    title "RAG Evaluation: Before (substring_baseline) vs After (hybrid) [%]"',
         '    x-axis ["Recall@1", "Recall@3", "MRR@3", "Unanswerable"]',
-        "    y-axis \"Score (%)\" 0 --> 100",
+        '    y-axis "Score (%)" 0 --> 100',
         f"    bar [{r1_b * 100:.1f}, {r3_b * 100:.1f}, {mrr_b * 100:.1f}, {un_b * 100:.1f}]",
         f"    bar [{r1_a * 100:.1f}, {r3_a * 100:.1f}, {mrr_a * 100:.1f}, {un_a * 100:.1f}]",
         "```",
@@ -361,9 +422,20 @@ def render_markdown_report(results: dict[str, Any]) -> str:
         f"              After  |{_ascii_bar(un_a)}| {_format_pct(un_a):>6s}",
         "```",
         "",
-        "## 2. カテゴリ別スコア比較",
+        "## 2. アーキテクチャ進化の経緯（Step 6 ChromaDB 時代との比較）",
         "",
-        "| カテゴリ | 問数 | 指標 | Before (`vector_only`) | After (`hybrid`) | 改善幅 |",
+        "本プロジェクトでは、Step 6 で ChromaDB 内蔵の英語中心モデル（`all-MiniLM-L6-v2`）の課題を特定し、"
+        "プランA で `chromadb` と ONNX モデルを完全撤去して **Gemini Embedding API（384次元）＋ Neon `pgvector` ＋ 日本語 BM25** へ統一しました。",
+        "",
+        "| 世代・構成 | Recall@1 | Recall@3 | MRR@3 | 記載なし正答率 | 平均検索レイテンシ |",
+        "| --- | ---: | ---: | ---: | ---: | ---: |",
+        f"| {hist['before_chroma_vector_only']['label']} | {_format_pct(hist['before_chroma_vector_only']['recall_at_1'])} | {_format_pct(hist['before_chroma_vector_only']['recall_at_3'])} | {hist['before_chroma_vector_only']['mrr_at_3']:.3f} | {_format_pct(hist['before_chroma_vector_only']['unanswerable_accuracy'])} | {hist['before_chroma_vector_only']['avg_latency_ms']:.2f} ms |",
+        f"| {hist['after_chroma_hybrid']['label']} | {_format_pct(hist['after_chroma_hybrid']['recall_at_1'])} | {_format_pct(hist['after_chroma_hybrid']['recall_at_3'])} | {hist['after_chroma_hybrid']['mrr_at_3']:.3f} | {_format_pct(hist['after_chroma_hybrid']['unanswerable_accuracy'])} | {hist['after_chroma_hybrid']['avg_latency_ms']:.2f} ms |",
+        f"| **プランA 今回実測（ChromaDB 廃止・単一 DB）** | **{_format_pct(r1_a)}** | **{_format_pct(r3_a)}** | **{mrr_a:.3f}** | **{_format_pct(un_a)}** | **{lat_a:.2f} ms** |",
+        "",
+        "## 3. カテゴリ別スコア比較",
+        "",
+        "| カテゴリ | 問数 | 指標 | Before (`substring_baseline`) | After (`hybrid`) | 改善幅 |",
         "| --- | ---: | --- | ---: | ---: | ---: |",
     ]
 
@@ -395,7 +467,7 @@ def render_markdown_report(results: dict[str, Any]) -> str:
     lines.extend(
         [
             "",
-            "## 3. 改善が確認された代表質問例",
+            "## 4. 改善が確認された代表質問例",
             "",
             "| ID | カテゴリ | 質問 | 正解メモ | Before 上位3件 | After 上位3件 |",
             "| --- | --- | --- | --- | --- | --- |",
@@ -413,7 +485,7 @@ def render_markdown_report(results: dict[str, Any]) -> str:
     lines.extend(
         [
             "",
-            "## 4. 全 24 問の詳細実測ログ",
+            "## 5. 全 24 問の詳細実測ログ",
             "",
             "| ID | カテゴリ | 質問 | 正解 | Before 結果 | After 結果 |",
             "| --- | --- | --- | --- | --- | --- |",
@@ -437,18 +509,17 @@ def render_markdown_report(results: dict[str, Any]) -> str:
             f"{b_badge} (`{b_keys}`) | {a_badge} (`{a_keys}`) |"
         )
 
-    if meta["with_gemini"] and "gemini" in before and "gemini" in after:
-        g_b = before["gemini"]
+    if meta["with_gemini"] and "gemini" in after:
         g_a = after["gemini"]
         lines.extend(
             [
                 "",
-                "## 5. Gemini 実回答評価（`--with-gemini`）",
+                "## 6. Gemini 実回答評価（`--with-gemini`）",
                 "",
-                "| 項目 | Before (`vector_only`) | After (`hybrid`) |",
-                "| --- | ---: | ---: |",
-                f"| Gemini API 呼び出し回数（全 {meta['num_queries']} 問中） | {g_b['total_gemini_calls']} 回 | {g_a['total_gemini_calls']} 回 |",
-                f"| 記載なし質問での安全な回答拒否率 | {_format_pct(g_b['unanswerable_safe_abstention_rate'])} | {_format_pct(g_a['unanswerable_safe_abstention_rate'])} |",
+                "| 項目 | After (`hybrid`) |",
+                "| --- | ---: |",
+                f"| Gemini API 呼び出し回数（全 {meta['num_queries']} 問中） | {g_a['total_gemini_calls']} 回 |",
+                f"| 記載なし質問での安全な回答拒否率 | {_format_pct(g_a['unanswerable_safe_abstention_rate'])} ({g_a['unanswerable_safe_abstention_count']}/{after['unanswerable_count']}) |",
             ]
         )
 
@@ -458,7 +529,11 @@ def render_markdown_report(results: dict[str, Any]) -> str:
             "## 再現方法",
             "",
             "```bash",
+            "# オフライン評価（API キー不要・SQLite 単一 DB）",
             "python eval/evaluate_rag.py",
+            "",
+            "# オンライン評価（Gemini Embedding 384次元ハイブリッド + 実回答）",
+            "python eval/evaluate_rag.py --with-gemini",
             "```",
             "",
         ]
@@ -475,11 +550,11 @@ def run_evaluation(
     top_k: int = EVAL_TOP_K,
     with_gemini: bool = False,
 ) -> dict[str, Any]:
-    """一時ディレクトリ上の ChromaDB で Before / After を実測し、JSON とレポートを保存する。"""
+    """一時ディレクトリ上の SQLite 単一 DB で Before / After を実測し、JSON とレポートを保存する。"""
     dataset = json.loads(dataset_path.read_text(encoding="utf-8"))
 
     # 環境変数を保存して終了時に復元（実データや既存設定へ影響を与えない）
-    original_chroma_path = os.environ.get("CHROMA_DB_PATH")
+    original_sqlite_path = os.environ.get("SQLITE_DB_PATH")
     original_gemini_key = os.environ.get("GEMINI_API_KEY")
     original_database_url = os.environ.get("DATABASE_URL")
     original_database_url_unpooled = os.environ.get("DATABASE_URL_UNPOOLED")
@@ -497,49 +572,71 @@ def run_evaluation(
 
     try:
         with tempfile.TemporaryDirectory(prefix="travel_shiori_eval_") as tmp_dir:
-            os.environ["CHROMA_DB_PATH"] = str(Path(tmp_dir) / "chroma_db")
+            os.environ["SQLITE_DB_PATH"] = str(Path(tmp_dir) / "eval_shiori.db")
             # クラウド DB へ接続しないよう一時的に PostgreSQL 環境変数を無効化
             os.environ["DATABASE_URL"] = ""
             os.environ["DATABASE_URL_UNPOOLED"] = ""
             if not use_gemini:
                 os.environ["GEMINI_API_KEY"] = ""
 
-            from backend import rag
+            from backend import database, rag
 
-            # 評価用しおりに全メモを登録（実データは一切触らない）
+            database.init_db()
+            trip = database.create_trip(
+                share_id=EVAL_SHARE_ID,
+                title=dataset["scenario"],
+                description="RAG 評価用の一時しおり",
+            )
+            trip_id = int(trip["id"])
+
+            # 評価用しおりに全メモを登録（--with-gemini 指定時のみ 384次元ベクトルも生成）
             id_to_key: dict[int, str] = {}
-            for idx, note in enumerate(dataset["notes"], start=1):
-                rag.add_note_to_vector_store(
-                    share_id=EVAL_SHARE_ID,
-                    note_id=idx,
-                    content=note["content"],
+            stored_notes: list[dict[str, Any]] = []
+            for note in dataset["notes"]:
+                embedding = (
+                    rag.embed_text(note["content"], task_type="RETRIEVAL_DOCUMENT")
+                    if use_gemini
+                    else None
                 )
-                id_to_key[idx] = note["key"]
+                created = database.create_note(
+                    trip_id=trip_id,
+                    content=note["content"],
+                    embedding=embedding,
+                )
+                id_to_key[int(created["id"])] = note["key"]
+                stored_notes.append(created)
 
-            # Before（従来のベクトル検索のみ・しきい値なし）を実測
+            # Before（単純部分一致ベースライン・しきい値なし）を実測
             before_result = evaluate_mode(
-                rag_module=rag,
                 dataset=dataset,
                 id_to_key=id_to_key,
-                search_mode="vector_only",
+                search_mode="substring_baseline",
+                retrieve_fn=lambda q, k: _substring_baseline_retrieve(stored_notes, q, k),
                 top_k=top_k,
-                with_gemini=use_gemini,
+                with_gemini=False,
             )
 
-            # After（ハイブリッド検索 BM25 + Dense Vector + RRF + 関連度しきい値）を実測
+            # After（日本語 BM25 + 関連度しきい値 / --with-gemini 時は Gemini Embedding 384次元ハイブリッド）を実測
             after_result = evaluate_mode(
-                rag_module=rag,
                 dataset=dataset,
                 id_to_key=id_to_key,
                 search_mode="hybrid",
+                retrieve_fn=lambda q, k: rag.retrieve_notes(
+                    share_id=EVAL_SHARE_ID,
+                    query=q,
+                    top_k=k,
+                    trip_id=trip_id,
+                ),
+                rag_module=rag,
+                trip_id=trip_id,
                 top_k=top_k,
                 with_gemini=use_gemini,
             )
     finally:
-        if original_chroma_path is None:
-            os.environ.pop("CHROMA_DB_PATH", None)
+        if original_sqlite_path is None:
+            os.environ.pop("SQLITE_DB_PATH", None)
         else:
-            os.environ["CHROMA_DB_PATH"] = original_chroma_path
+            os.environ["SQLITE_DB_PATH"] = original_sqlite_path
         if original_gemini_key is None:
             os.environ.pop("GEMINI_API_KEY", None)
         else:
@@ -571,6 +668,7 @@ def run_evaluation(
         "before": before_result,
         "after": after_result,
         "improved_examples": improved_examples,
+        "historical_step6": HISTORICAL_STEP6_BENCHMARK,
     }
 
     results_path.parent.mkdir(parents=True, exist_ok=True)
@@ -616,7 +714,7 @@ def main() -> None:
     parser.add_argument(
         "--with-gemini",
         action="store_true",
-        help="GEMINI_API_KEY が設定されている場合、実際の Gemini 回答も評価する",
+        help="GEMINI_API_KEY が設定されている場合、Gemini Embedding 384次元ハイブリッド＆実回答も評価する",
     )
     args = parser.parse_args()
 

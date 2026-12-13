@@ -8,7 +8,7 @@ interface NoteSectionProps {
   onChange: (nextNotes: Note[]) => void;
 }
 
-/** 自由メモセクション（SQLite + ChromaDB）：一覧表示・追加・削除 */
+/** 自由メモセクション（pgvector / SQLite + Gemini Embedding）：一覧表示・追加・削除 */
 export function NoteSection({ shareId, notes, onChange }: NoteSectionProps) {
   const [content, setContent] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -55,7 +55,7 @@ export function NoteSection({ shareId, notes, onChange }: NoteSectionProps) {
       <div className="section-header">
         <div className="section-title-group">
           <h2>自由メモ</h2>
-          <span className="tech-badge tech-badge-chroma">SQLite + ChromaDB</span>
+          <span className="tech-badge tech-badge-vector">pgvector + Gemini Embedding</span>
         </div>
         <span className="count-badge">{notes.length} 件</span>
       </div>
