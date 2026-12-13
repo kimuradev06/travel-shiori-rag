@@ -78,15 +78,18 @@ def _format_validation_error_ja(error: dict) -> str:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    """アプリ起動時に SQLite テーブルと ChromaDB 保存先ディレクトリを初期化する。"""
+    """アプリ起動時に DB スキーマと埋め込みモデル参照先を初期化する。"""
     database.init_db()
-    rag.ensure_chroma_db_dir()
+    if database.is_postgres_enabled():
+        rag.configure_chroma_onnx_cache()
+    else:
+        rag.ensure_chroma_db_dir()
     yield
 
 
 app = FastAPI(
     title="旅行のしおり＋RAG API",
-    description="予定・持ち物管理（SQLite）と自由メモの RAG 検索（ChromaDB + Gemini）を提供するバックエンド API です。",
+    description="予定・持ち物管理と自由メモのハイブリッド RAG 検索（Neon PostgreSQL + pgvector / ローカル SQLite + ChromaDB + Gemini）を提供するバックエンド API です。",
     version="0.1.0",
     lifespan=lifespan,
 )
@@ -414,8 +417,40 @@ def delete_packing_item(share_id: str, item_id: int) -> MessageResponse:
     tags=["Notes"],
 )
 def create_note(share_id: str, payload: NoteCreate) -> NoteResponse:
-    """自由メモを追加し、SQLite と ChromaDB の両方に保存する。"""
+    """自由メモを追加する。
+
+    - PostgreSQL + pgvector モード: 先に 384 次元ベクトルを計算し、単一 SQL トランザクションで
+      notes.content と notes.embedding を同時に保存する（ChromaDB は使用しない）。
+    - ローカル SQLite モード: SQLite と ChromaDB の両方へ保存する。
+    """
     trip = _get_trip_or_404(share_id)
+    if database.is_postgres_enabled():
+        if database.count_notes(trip["id"]) >= database.MAX_NOTES_PER_TRIP:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"1つのしおりに登録できる自由メモは最大 {database.MAX_NOTES_PER_TRIP} 件までです。",
+            )
+        try:
+            embedding = rag.embed_text(payload.content)
+        except Exception as exc:
+            logger.exception("自由メモの埋め込みベクトル生成に失敗しました")
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="自由メモのベクトル登録に失敗しました。時間をおいて再度お試しください。",
+            ) from exc
+        try:
+            note = database.create_note(
+                trip_id=trip["id"],
+                content=payload.content,
+                embedding=embedding,
+            )
+        except database.TripItemLimitError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(exc),
+            ) from exc
+        return NoteResponse(**note)
+
     try:
         note = database.create_note(trip_id=trip["id"], content=payload.content)
     except database.TripItemLimitError as exc:
@@ -447,7 +482,7 @@ def create_note(share_id: str, payload: NoteCreate) -> NoteResponse:
     tags=["Notes"],
 )
 def delete_note(share_id: str, note_id: int) -> MessageResponse:
-    """自由メモを SQLite と ChromaDB の両方から削除する。"""
+    """自由メモを削除する（PostgreSQL モードでは単一 DELETE で本文・ベクトルを同時削除）。"""
     trip = _get_trip_or_404(share_id)
     deleted = database.delete_note(trip_id=trip["id"], note_id=note_id)
     if not deleted:
@@ -455,7 +490,8 @@ def delete_note(share_id: str, note_id: int) -> MessageResponse:
             status_code=status.HTTP_404_NOT_FOUND,
             detail="指定された自由メモが見つかりません。",
         )
-    rag.delete_note_from_vector_store(note_id=note_id)
+    if not database.is_postgres_enabled():
+        rag.delete_note_from_vector_store(note_id=note_id)
     return MessageResponse(message="自由メモを削除しました。")
 
 
@@ -470,10 +506,11 @@ def delete_note(share_id: str, note_id: int) -> MessageResponse:
 )
 def rag_search(share_id: str, payload: RagSearchRequest) -> RagSearchResponse:
     """指定したしおりの自由メモだけを対象に RAG 検索を行う。"""
-    _get_trip_or_404(share_id)
+    trip = _get_trip_or_404(share_id)
     result = rag.search_notes_with_rag(
         share_id=share_id,
         query=payload.query,
         top_k=payload.top_k,
+        trip_id=trip["id"],
     )
     return RagSearchResponse(**result)

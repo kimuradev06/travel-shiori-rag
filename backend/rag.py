@@ -1,4 +1,4 @@
-"""ChromaDB と Gemini を使った自由メモの保存・削除・RAG 検索処理。"""
+"""Neon PostgreSQL (pgvector) / ChromaDB と Gemini を使った自由メモの埋め込み・RAG 検索処理。"""
 
 from __future__ import annotations
 
@@ -8,13 +8,16 @@ import math
 import os
 from pathlib import Path
 import re
-from typing import Literal
+import threading
+from typing import Any, Literal
 import unicodedata
 
 import chromadb
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
+
+from backend import database
 
 # .env ファイルがあれば環境変数として読み込む（既存の環境変数は上書きしない）
 load_dotenv()
@@ -24,7 +27,12 @@ logger = logging.getLogger(__name__)
 DEFAULT_CHROMA_DB_PATH = "chroma_db"
 DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
 COLLECTION_NAME = "trip_notes"
+EMBEDDING_DIMENSION = database.EMBEDDING_DIMENSION
 PLACEHOLDER_API_KEYS = {"", "your_gemini_api_key_here"}
+
+_EMBEDDING_LOCK = threading.Lock()
+_CACHED_EMBEDDING_FN: Any = None
+_CACHED_EMBEDDING_MODEL_DIR: Path | None = None
 
 # Gemini API のトークン・コスト上限（入力コンテキスト文字数と最大出力トークン数）
 MAX_CONTEXT_CHARS = 2500
@@ -74,12 +82,20 @@ RRF_WEIGHT_VECTOR = 0.25
 
 # 関連度しきい値（ハルシネーション抑止ゲート）
 # - 質問内の重要語（IDF 重み付き）のうち一定割合以上が一致し、BM25 スコアも基準以上なら採用
+# - 2件程度の極小しおりで単一重要漢字が質問の約半分を占める場合（例: 「雨が降ったらどこに行く？」↔「雨の日の代替案〜」）も、
+#   高網羅率（coverage >= 0.35）かつ BM25 >= 0.75 で救済し、偽陽性を増やさず自然な一致を拾う
 # - 英語質問や強い意味一致など、ベクトル距離が非常に近い場合も補完的に採用
+#   ※ all-MiniLM-L6-v2 は L2 正規化済みベクトル（||v||=1）を出力するため、
+#      ChromaDB の L2 二乗距離と pgvector のコサイン距離（<=>）は L2^2 = 2 * cosine_distance の関係にある。
 HYBRID_MIN_QUERY_COVERAGE = 0.25
 HYBRID_MIN_BM25_SCORE = 1.0
+HYBRID_HIGH_COVERAGE = 0.35
+HYBRID_HIGH_COVERAGE_MIN_BM25 = 0.75
 HYBRID_STRONG_VECTOR_DISTANCE = 0.55
 HYBRID_STRONG_VECTOR_MIN_COVERAGE = 0.15
 HYBRID_VERY_STRONG_VECTOR_DISTANCE = 0.45
+HYBRID_STRONG_VECTOR_COSINE_DISTANCE = HYBRID_STRONG_VECTOR_DISTANCE / 2.0
+HYBRID_VERY_STRONG_VECTOR_COSINE_DISTANCE = HYBRID_VERY_STRONG_VECTOR_DISTANCE / 2.0
 
 # 日本語の助詞・助動詞・疑問詞など検索ノイズになりやすいひらがな機能語（汎用リスト）
 _JA_HIRAGANA_STOPWORDS: frozenset[str] = frozenset(
@@ -98,7 +114,7 @@ _JA_HIRAGANA_STOPWORDS: frozenset[str] = frozenset(
         "いい", "よい", "よいか", "いいか", "ばいい", "たら", "なら", "れば", "とき", "ときに",
         "ごろ", "くらい", "ぐらい", "だけ", "しか", "ばかり", "でも", "けど", "けれど", "ので", "のに",
         "おしえて", "あるの", "なの", "かな", "だっけ", "だった", "てる", "ている",
-        "てある", "ておく", "てみる", "てくる", "ていく", "てしまう", "った", "りの", "にする", "になる",
+        "てある", "ておく", "てみる", "てくる", "ていく", "てしまう", "った", "ったら", "りの", "にする", "になる",
         "られる", "られない", "べられる", "べられない", "けられる", "すと", "かかる", "かから",
     }
 )
@@ -224,6 +240,33 @@ def ensure_chroma_db_dir() -> Path:
     chroma_dir = Path(get_chroma_db_path())
     chroma_dir.mkdir(parents=True, exist_ok=True)
     return chroma_dir
+
+
+def get_embedding_function():
+    """事前内蔵 ONNX 埋め込みモデル（all-MiniLM-L6-v2 / 384 次元）をキャッシュして返す。"""
+    global _CACHED_EMBEDDING_FN, _CACHED_EMBEDDING_MODEL_DIR
+    from chromadb.utils.embedding_functions.onnx_mini_lm_l6_v2 import ONNXMiniLM_L6_V2
+
+    model_dir = configure_chroma_onnx_cache()
+    with _EMBEDDING_LOCK:
+        if _CACHED_EMBEDDING_FN is None or _CACHED_EMBEDDING_MODEL_DIR != model_dir:
+            _CACHED_EMBEDDING_FN = ONNXMiniLM_L6_V2()
+            _CACHED_EMBEDDING_MODEL_DIR = model_dir
+        return _CACHED_EMBEDDING_FN
+
+
+def embed_text(text: str) -> list[float]:
+    """事前内蔵 ONNX モデル（all-MiniLM-L6-v2）でテキストから 384 次元ベクトルを生成する。"""
+    embedding_fn = get_embedding_function()
+    vectors = embedding_fn([text])
+    if not vectors:
+        raise RuntimeError("テキストの埋め込みベクトル生成に失敗しました。")
+    vector = [float(value) for value in vectors[0]]
+    if len(vector) != EMBEDDING_DIMENSION:
+        raise RuntimeError(
+            f"埋め込みベクトルの次元数が想定（{EMBEDDING_DIMENSION}）と一致しません: {len(vector)}"
+        )
+    return vector
 
 
 def get_gemini_api_key() -> str:
@@ -479,23 +522,25 @@ def _vector_only_retrieve(
     return sources
 
 
-def _hybrid_retrieve(
-    collection,
-    share_id: str,
+def _hybrid_rank_candidates(
+    *,
     query: str,
     top_k: int,
     docs_with_ids: list[tuple[int, str]],
+    vector_rank: dict[int, int],
+    vector_distance: dict[int, float],
+    distance_metric: Literal["l2", "cosine"] = "l2",
 ) -> list[dict]:
-    """Dense Vector（ChromaDB）＋ 日本語 Sparse BM25 ＋ RRF 融合 ＋ 関連度しきい値で検索する。
+    """Dense Vector 順位・距離＋日本語 Sparse BM25＋RRF 融合＋関連度しきい値で候補を絞り込む。
 
-    ※ 必ず docs_with_ids（同一 share_id のメモのみ）と where={"share_id": share_id} を使い、
-       別しおりのメモが BM25 統計（DF・平均長）にもランキングにも一切混ざらないことを保証する。
+    ChromaDB（L2 二乗距離）と PostgreSQL pgvector（コサイン距離 <=>）のどちらからでも
+    完全に同一のハイブリッド検索・ハルシネーション抑止ゲートを適用する共通エンジン。
     """
     total_notes = len(docs_with_ids)
     if total_notes == 0:
         return []
 
-    # 1. 同一 share_id のメモ群に対して日本語トークン化・DF・平均長を計算
+    # 1. 同一しおり内のメモ群に対して日本語トークン化・DF・平均長を計算
     doc_tf_maps = [tokenize_japanese_document(content) for _, content in docs_with_ids]
     doc_lengths = [sum(tf_map.values()) for tf_map in doc_tf_maps]
     doc_freq: Counter[str] = Counter()
@@ -513,25 +558,7 @@ def _hybrid_retrieve(
     query_weights = tokenize_japanese_query(query)
     total_query_mass = sum(_idf(token) * weight for token, weight in query_weights.items())
 
-    # 2. ChromaDB の Dense Vector 検索（同一 share_id 内の全件順位と距離を取得）
-    vector_result = collection.query(
-        query_texts=[query],
-        n_results=total_notes,
-        where={"share_id": share_id},
-    )
-    vec_metadatas = (vector_result.get("metadatas") or [[]])[0]
-    vec_distances = (vector_result.get("distances") or [[]])[0]
-
-    vector_rank: dict[int, int] = {}
-    vector_distance: dict[int, float] = {}
-    for rank, metadata in enumerate(vec_metadatas, start=1):
-        note_id = int(metadata.get("note_id", 0))
-        distance = vec_distances[rank - 1] if (rank - 1) < len(vec_distances) else None
-        vector_rank[note_id] = rank
-        if distance is not None:
-            vector_distance[note_id] = float(distance)
-
-    # 3. 各メモの BM25 スコアと IDF 重み付きクエリ網羅率（coverage）を計算
+    # 2. 各メモの BM25 スコアと IDF 重み付きクエリ網羅率（coverage）を計算
     bm25_scores: dict[int, float] = {}
     coverage_scores: dict[int, float] = {}
 
@@ -558,7 +585,14 @@ def _hybrid_retrieve(
         note_id: rank for rank, (note_id, _) in enumerate(bm25_ranked_ids, start=1)
     }
 
-    # 4. 関連度しきい値（ゲート）で無関係メモを除外し、通過候補を RRF で融合ランキング
+    if distance_metric == "cosine":
+        strong_vector_dist = HYBRID_STRONG_VECTOR_COSINE_DISTANCE
+        very_strong_vector_dist = HYBRID_VERY_STRONG_VECTOR_COSINE_DISTANCE
+    else:
+        strong_vector_dist = HYBRID_STRONG_VECTOR_DISTANCE
+        very_strong_vector_dist = HYBRID_VERY_STRONG_VECTOR_DISTANCE
+
+    # 3. 関連度しきい値（ゲート）で無関係メモを除外し、通過候補を RRF で融合ランキング
     candidates: list[tuple[float, float, float, int, str, float | None]] = []
     for note_id, content in docs_with_ids:
         bm25 = bm25_scores[note_id]
@@ -567,11 +601,12 @@ def _hybrid_retrieve(
         dist_val = distance if distance is not None else 2.0
 
         passes_lexical = (
-            coverage >= HYBRID_MIN_QUERY_COVERAGE and bm25 >= HYBRID_MIN_BM25_SCORE
+            (coverage >= HYBRID_MIN_QUERY_COVERAGE and bm25 >= HYBRID_MIN_BM25_SCORE)
+            or (coverage >= HYBRID_HIGH_COVERAGE and bm25 >= HYBRID_HIGH_COVERAGE_MIN_BM25)
         )
         passes_vector = (
-            (dist_val <= HYBRID_STRONG_VECTOR_DISTANCE and coverage >= HYBRID_STRONG_VECTOR_MIN_COVERAGE)
-            or (dist_val <= HYBRID_VERY_STRONG_VECTOR_DISTANCE)
+            (dist_val <= strong_vector_dist and coverage >= HYBRID_STRONG_VECTOR_MIN_COVERAGE)
+            or (dist_val <= very_strong_vector_dist)
         )
 
         if not (passes_lexical or passes_vector):
@@ -597,6 +632,106 @@ def _hybrid_retrieve(
     ]
 
 
+def _hybrid_retrieve(
+    collection,
+    share_id: str,
+    query: str,
+    top_k: int,
+    docs_with_ids: list[tuple[int, str]],
+) -> list[dict]:
+    """Dense Vector（ChromaDB）＋ 日本語 Sparse BM25 ＋ RRF 融合 ＋ 関連度しきい値で検索する。
+
+    ※ 必ず docs_with_ids（同一 share_id のメモのみ）と where={"share_id": share_id} を使い、
+       別しおりのメモが BM25 統計（DF・平均長）にもランキングにも一切混ざらないことを保証する。
+    """
+    total_notes = len(docs_with_ids)
+    if total_notes == 0:
+        return []
+
+    vector_result = collection.query(
+        query_texts=[query],
+        n_results=total_notes,
+        where={"share_id": share_id},
+    )
+    vec_metadatas = (vector_result.get("metadatas") or [[]])[0]
+    vec_distances = (vector_result.get("distances") or [[]])[0]
+
+    vector_rank: dict[int, int] = {}
+    vector_distance: dict[int, float] = {}
+    for rank, metadata in enumerate(vec_metadatas, start=1):
+        note_id = int(metadata.get("note_id", 0))
+        distance = vec_distances[rank - 1] if (rank - 1) < len(vec_distances) else None
+        vector_rank[note_id] = rank
+        if distance is not None:
+            vector_distance[note_id] = float(distance)
+
+    return _hybrid_rank_candidates(
+        query=query,
+        top_k=top_k,
+        docs_with_ids=docs_with_ids,
+        vector_rank=vector_rank,
+        vector_distance=vector_distance,
+        distance_metric="l2",
+    )
+
+
+def _retrieve_notes_postgres(
+    *,
+    share_id: str,
+    query: str,
+    top_k: int,
+    search_mode: SearchMode,
+    trip_id: int | None = None,
+) -> tuple[bool, list[dict]]:
+    """PostgreSQL + pgvector 上で同一 trip_id のメモのみを対象に検索する。
+
+    Returns:
+        (has_any_notes, sources)
+    """
+    resolved_trip_id = trip_id
+    if resolved_trip_id is None:
+        trip = database.get_trip_by_share_id(share_id)
+        if trip is None:
+            return False, []
+        resolved_trip_id = int(trip["id"])
+
+    query_embedding = embed_text(query)
+    rows = database.search_notes_by_vector(
+        trip_id=resolved_trip_id,
+        query_embedding=query_embedding,
+        limit=top_k if search_mode == "vector_only" else None,
+    )
+    if not rows:
+        return False, []
+
+    if search_mode == "vector_only":
+        return True, rows[:top_k]
+
+    docs_with_ids: list[tuple[int, str]] = []
+    vector_rank: dict[int, int] = {}
+    vector_distance: dict[int, float] = {}
+    current_vec_rank = 0
+    for row in rows:
+        note_id = int(row["note_id"])
+        content = str(row["content"])
+        distance = row.get("distance")
+        docs_with_ids.append((note_id, content))
+        if distance is not None:
+            current_vec_rank += 1
+            vector_rank[note_id] = current_vec_rank
+            vector_distance[note_id] = float(distance)
+
+    sources = _hybrid_rank_candidates(
+        query=query,
+        top_k=top_k,
+        docs_with_ids=docs_with_ids,
+        vector_rank=vector_rank,
+        vector_distance=vector_distance,
+        distance_metric="cosine",
+    )
+    return True, sources
+
+
 def _generate_answer_with_gemini(query: str, sources: list[dict], api_key: str) -> str:
     """検索ヒットしたメモを根拠に Gemini で日本語の回答を生成する。"""
     contents = _build_structured_user_prompt(query=query, sources=sources)
@@ -619,6 +754,7 @@ def retrieve_notes(
     query: str,
     top_k: int = 5,
     search_mode: SearchMode = "hybrid",
+    trip_id: int | None = None,
 ) -> list[dict]:
     """指定したしおりのメモから関連メモのみを検索して返す（評価・テストからも直接利用可能）。"""
     sanitized_query = sanitize_text_for_llm(query)
@@ -627,6 +763,16 @@ def retrieve_notes(
 
     if search_mode not in {"hybrid", "vector_only"}:
         raise ValueError(f"未対応の search_mode です: {search_mode}")
+
+    if database.is_postgres_enabled():
+        _, sources = _retrieve_notes_postgres(
+            share_id=share_id,
+            query=sanitized_query,
+            top_k=top_k,
+            search_mode=search_mode,
+            trip_id=trip_id,
+        )
+        return sources
 
     collection = get_notes_collection()
     if search_mode == "vector_only":
@@ -670,6 +816,7 @@ def search_notes_with_rag(
     query: str,
     top_k: int = 5,
     search_mode: SearchMode = "hybrid",
+    trip_id: int | None = None,
 ) -> dict:
     """指定したしおりのメモだけを対象に RAG 検索を行う。"""
     sanitized_query = sanitize_text_for_llm(query)
@@ -694,51 +841,67 @@ def search_notes_with_rag(
     if search_mode not in {"hybrid", "vector_only"}:
         raise ValueError(f"未対応の search_mode です: {search_mode}")
 
-    collection = get_notes_collection()
-
-    # 必ず where={"share_id": share_id} でそのしおりのメモだけに絞り込む
-    if search_mode == "vector_only":
-        existing = collection.get(where={"share_id": share_id}, include=[])
-        total_notes = len(existing.get("ids", []))
-        if total_notes == 0:
+    if database.is_postgres_enabled():
+        has_any_notes, sources = _retrieve_notes_postgres(
+            share_id=share_id,
+            query=sanitized_query,
+            top_k=top_k,
+            search_mode=search_mode,
+            trip_id=trip_id,
+        )
+        if not has_any_notes:
             return {
                 "query": sanitized_query,
                 "answer": "このしおりにはまだ自由メモが登録されていません。メモを追加してから検索してください。",
                 "sources": [],
                 "used_gemini": False,
             }
-        sources = _vector_only_retrieve(
-            collection=collection,
-            share_id=share_id,
-            query=sanitized_query,
-            top_k=top_k,
-            total_notes=total_notes,
-        )
     else:
-        existing = collection.get(
-            where={"share_id": share_id},
-            include=["documents", "metadatas"],
-        )
-        documents = existing.get("documents") or []
-        metadatas = existing.get("metadatas") or []
-        if not documents:
-            return {
-                "query": sanitized_query,
-                "answer": "このしおりにはまだ自由メモが登録されていません。メモを追加してから検索してください。",
-                "sources": [],
-                "used_gemini": False,
-            }
-        docs_with_ids = [
-            (int((metadatas[i] if i < len(metadatas) else {}).get("note_id", 0)), str(doc))
-            for i, doc in enumerate(documents)
-        ]
-        sources = _hybrid_retrieve(
-            collection=collection,
-            share_id=share_id,
-            query=sanitized_query,
-            top_k=top_k,
-            docs_with_ids=docs_with_ids,
-        )
+        collection = get_notes_collection()
+
+        # 必ず where={"share_id": share_id} でそのしおりのメモだけに絞り込む
+        if search_mode == "vector_only":
+            existing = collection.get(where={"share_id": share_id}, include=[])
+            total_notes = len(existing.get("ids", []))
+            if total_notes == 0:
+                return {
+                    "query": sanitized_query,
+                    "answer": "このしおりにはまだ自由メモが登録されていません。メモを追加してから検索してください。",
+                    "sources": [],
+                    "used_gemini": False,
+                }
+            sources = _vector_only_retrieve(
+                collection=collection,
+                share_id=share_id,
+                query=sanitized_query,
+                top_k=top_k,
+                total_notes=total_notes,
+            )
+        else:
+            existing = collection.get(
+                where={"share_id": share_id},
+                include=["documents", "metadatas"],
+            )
+            documents = existing.get("documents") or []
+            metadatas = existing.get("metadatas") or []
+            if not documents:
+                return {
+                    "query": sanitized_query,
+                    "answer": "このしおりにはまだ自由メモが登録されていません。メモを追加してから検索してください。",
+                    "sources": [],
+                    "used_gemini": False,
+                }
+            docs_with_ids = [
+                (int((metadatas[i] if i < len(metadatas) else {}).get("note_id", 0)), str(doc))
+                for i, doc in enumerate(documents)
+            ]
+            sources = _hybrid_retrieve(
+                collection=collection,
+                share_id=share_id,
+                query=sanitized_query,
+                top_k=top_k,
+                docs_with_ids=docs_with_ids,
+            )
 
     # 関連度しきい値を超えるメモが 0 件なら Gemini を呼ばず明確に「該当なし」を返す
     # （ハルシネーション抑止と無駄な API コスト削減を同時に実現）

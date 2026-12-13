@@ -39,8 +39,9 @@ WORKDIR /app
 COPY backend/requirements.txt ./backend/requirements.txt
 RUN pip install --no-cache-dir -r backend/requirements.txt
 
-# バックエンド本体と、Stage 1 でビルドしたフロントエンド成果物をコピー
+# バックエンド本体、PostgreSQL マイグレーション SQL、Stage 1 でビルドしたフロントエンド成果物をコピー
 COPY backend/ ./backend/
+COPY migrations/ ./migrations/
 COPY --from=frontend-builder /frontend/dist ./frontend/dist
 
 # 非 root ユーザーを作成し、データ保存先ディレクトリ（/app/data）の権限を整える

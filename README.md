@@ -8,12 +8,12 @@ Walica のようにアカウント登録なし・URL 共有ですぐに使える
 
 ## 技術・データの役割分担
 
-用途に応じてデータストアを明確に分離します。
+本番・永続化環境では **Neon（サーバーレス PostgreSQL + `pgvector`）1 つに DB を統合**し、ローカル開発・オフラインテスト時は `DATABASE_URL` 未設定のまま **SQLite + ChromaDB** へ自動フォールバックします。
 
-| 対象データ | 担当技術 | 役割 |
-| --- | --- | --- |
-| 旅程・予定・持ち物リストなどの構造化データ | **SQLite** | 正確な CRUD・一覧表示・日時順ソートなど、厳密さが求められるデータ管理 |
-| 自由メモ・行きたい場所のメモ・下調べ情報など | **ChromaDB + 日本語 BM25 (RRF) + Gemini** | Dense Vector（ChromaDB）と日本語 Sparse BM25 のハイブリッド検索＋関連度しきい値による高精度検索と、Gemini による根拠ベースの回答生成 |
+| 対象データ | 本番（`DATABASE_URL` 設定時） | ローカル／CI（未設定時） | 役割 |
+| --- | --- | --- | --- |
+| 旅程・予定・持ち物リストなどの構造化データ | **Neon PostgreSQL** | **SQLite** | 正確な CRUD・一覧表示・日時順ソートなど、厳密さが求められるデータ管理 |
+| 自由メモ・384次元ベクトル・RAG 検索 | **Neon PostgreSQL (`pgvector`) + 日本語 BM25 (RRF) + Gemini** | **ChromaDB + 日本語 BM25 (RRF) + Gemini** | `notes.embedding`（`vector(384)`）のコサイン距離 `<=>` と日本語 Sparse BM25 のハイブリッド検索＋関連度しきい値による高精度検索と、Gemini による根拠ベースの回答生成 |
 
 ## フォルダ構成
 
@@ -21,24 +21,27 @@ Walica のようにアカウント登録なし・URL 共有ですぐに使える
 .
 ├── backend/
 │   ├── main.py           # FastAPI 本体（API + ビルド済みフロントエンド配信）
-│   ├── database.py       # SQLite 接続・初期化・CRUD・件数上限・共有 ID 生成
-│   ├── rag.py            # ハイブリッド RAG 検索（ChromaDB + 日本語 BM25 + RRF + 関連度しきい値 + Gemini + プロンプトインジェクション対策）
+│   ├── database.py       # DB 接続・初期化・CRUD（Neon PostgreSQL + pgvector / SQLite 自動切替）
+│   ├── migrate.py        # Neon PostgreSQL 用マイグレーション実行スクリプト（Direct 接続優先）
+│   ├── rag.py            # 384次元埋め込み（ONNX）＋ハイブリッド RAG 検索（pgvector / ChromaDB + 日本語 BM25 + RRF + 関連度しきい値 + Gemini）
 │   ├── schemas.py        # リクエスト／レスポンスの型定義・入力文字数上限
 │   ├── security.py       # レート制限・セキュリティヘッダー・サイズ上限・CORS・share_id 検証
-│   └── requirements.txt  # Python 依存ライブラリ
+│   └── requirements.txt  # Python 依存ライブラリ（psycopg[binary] 含む）
+├── migrations/
+│   └── 0001_init_pgvector.sql  # pgvector 拡張・テーブル（trips/schedules/packing_items/notes）・インデックスの冪等 DDL
 ├── eval/
 │   ├── dataset.json          # 日本語評価ベンチマーク（京都2泊3日：メモ18件・質問24問・4カテゴリ）
 │   ├── evaluate_rag.py       # Before/After 定量評価スクリプト（オフライン再現可・--with-gemini 対応）
 │   ├── results.json          # 実測評価の生データ（指標・カテゴリ別・全24問ログ）
 │   └── evaluation_report.md  # 自動生成された詳細評価レポート
 ├── frontend/             # React + TypeScript（Vite）フロントエンド
-├── tests/                # バックエンド自動テスト（22件）
+├── tests/                # バックエンド自動テスト（27件：ローカル SQLite + ChromaDB ＆ PostgreSQL + pgvector 両対応）
 ├── Dockerfile            # マルチステージビルド（Node でビルド → Python で実行）
 ├── Dockerfile.lambda     # AWS Lambda（コンテナ＋Lambda Web Adapter＋ONNXモデル内蔵）用 Dockerfile
-├── .dockerignore         # Docker ビルド時の除外設定（.env などの混入防止）
+├── .dockerignore         # Docker ビルド時の除外設定（.env / .neon などの混入防止）
 ├── docker-compose.yml    # ローカルで 1 コマンド起動するための設定
 ├── render.yaml           # Render への早期デプロイ用 Blueprint 設定
-├── .env.example          # 環境変数のサンプル
+├── .env.example          # 環境変数のサンプル（DATABASE_URL / DATABASE_URL_UNPOOLED 等）
 ├── .gitignore
 └── README.md
 ```
@@ -294,6 +297,61 @@ python eval/evaluate_rag.py --with-gemini
   2. **Cross-Encoder リランキングの導入**: 一次検索（Hybrid）で絞った上位候補を軽量リランカーで再評価し、部分一致する未記載質問の誤引用をさらに低減する。
   3. **長文メモ向けのチャンク分割＆生成品質評価**: 1 メモが長くなるケースに向けて文単位のオーバーラップ分割を導入し、`--with-gemini` 実行時に RAGAS / LLM-as-a-Judge による Faithfulness（根拠忠実性）評価へ拡張する。
 
+## データ永続化と DB 1 本化（ステップ7：Neon PostgreSQL + `pgvector`）
+
+AWS Lambda の `/tmp` 上で SQLite ＋ ChromaDB に分けて保存していたデータを、**Neon（サーバーレス PostgreSQL + `pgvector`）1 つに統合**できるようになりました。
+
+- **データ永続化**: Lambda のコールドスタートやコンテナ再起動が起きても、しおり・予定・持ち物・自由メモが消えません。
+- **DB 1 本化でデータ不整合ゼロ**: `notes` テーブルに `embedding vector(384)` カラムを持たせ、メモの作成・削除と 384 次元ベクトルの保存・削除を **単一 SQL トランザクション（＋ `ON DELETE CASCADE`）** で完結させます（PostgreSQL モードでは ChromaDB へ一切書き込みません）。
+- **ハイブリッド検索精度の維持**: `pgvector` のコサイン距離（`<=>`）による Dense 検索順位と、ステップ6の日本語 Sparse BM25 ＋ RRF 融合 ＋ 関連度しきい値ゲート（L2² 距離とコサイン距離の数理換算込み）をそのまま適用します。
+
+### 構成図（本番：AWS Lambda + Neon PostgreSQL + `pgvector`）
+
+```text
+ブラウザ
+  ↓ HTTPS
+AWS Lambda Function URL ＋ Lambda Web Adapter（ポート 8080 へ中継）
+  ↓
+FastAPI + React（frontend/dist）
+  ├── 事前内蔵 ONNX モデル（/opt/chroma_cache: all-MiniLM-L6-v2 / 384次元, 読み取り専用）
+  ├── Neon PostgreSQL + pgvector（1つの DB に全データ統合・永続化）
+  │     ├── 通常クエリ: DATABASE_URL（Pooled 接続 / -pooler + prepare_threshold=None）
+  │     ├── DDL・マイグレーション: DATABASE_URL_UNPOOLED（Direct 接続）
+  │     └── テーブル: trips / schedules / packing_items / notes（embedding vector(384)）
+  └── Gemini API（GEMINI_API_KEY 設定時のみ・関連メモヒット時のみ呼び出し）
+```
+
+### ローカル（SQLite）と本番（Neon）の切替仕様
+
+環境変数 **`DATABASE_URL`** の有無だけで自動的に切り替わります（コード変更不要）。
+
+| 環境変数 `DATABASE_URL` | 動作モード | 構造化データ | ベクトル検索 | 主な用途 |
+| --- | --- | --- | --- | --- |
+| **未設定（空）** | ローカルモード | SQLite（`SQLITE_DB_PATH`） | ChromaDB（`CHROMA_DB_PATH`） | オフライン開発・ユニットテスト・RAG 評価スクリプト |
+| **設定あり** | Neon 本番モード | Neon PostgreSQL | Neon `pgvector`（`notes.embedding`） | AWS Lambda / Render 等の本番永続運用 |
+
+### Pooled 接続 vs Direct 接続の使い分け
+
+Neon では接続 URL が 2 種類発行されます。用途に応じて次のように使い分けます。
+
+1. **`DATABASE_URL`（Pooled 接続 / ホスト名に `-pooler` を含む）**
+   - アプリの通常リクエスト（CRUD・RAG 検索）に使用します。PgBouncer 経由で接続を効率よく再利用するため、Lambda のようなサーバーレス環境でも接続数枯渇を防げます。
+   - PgBouncer のトランザクションプール環境で起きやすい `prepared statement already exists` エラーを防ぐため、`backend/database.py` では必ず `psycopg.connect(..., prepare_threshold=None)` を指定しています。
+2. **`DATABASE_URL_UNPOOLED`（Direct 接続 / `-pooler` なし）**
+   - `CREATE EXTENSION IF NOT EXISTS vector;` や `CREATE TABLE` などの **マイグレーション（DDL）** に優先使用します（未指定時は `DATABASE_URL` へフォールバック）。
+
+### マイグレーション手順（冪等・何度実行しても安全）
+
+1. `.env`（またはシェル環境変数）に Neon の `DATABASE_URL_UNPOOLED`（および `DATABASE_URL`）を設定します。
+   ※ `.env`・`.env.local`・`.neon` は `.gitignore` と `.dockerignore` で除外済みです。接続 URL やパスワードは絶対に Git にコミットしないでください。
+2. 以下のコマンドを実行して `migrations/0001_init_pgvector.sql` を適用します。
+
+```bash
+python -m backend.migrate
+```
+
+3. アプリ起動時（`database.init_db()`）は、既にテーブルが存在していれば軽量チェック（`to_regclass`）だけで即座にスキップするため、Lambda のコールドスタート負荷を最小限に抑えます。未作成時のみ自動でマイグレーションを適用します。
+
 ## 開発ステップ
 
 1. **プロジェクト雛形作成**（✅ 完了）: リポジトリ構成・要件・README を整備
@@ -302,3 +360,4 @@ python eval/evaluate_rag.py --with-gemini
 4. **Docker 化と早期デプロイ準備**（✅ 完了）: マルチステージ `Dockerfile`、`Dockerfile.lambda`、`docker-compose.yml`、`render.yaml`、`/api/health` を整備
 5. **URL 共有と安全対策**（✅ 完了）: 128 bit 共有 ID、検索エンジン除外、レート制限、入力／件数／ボディサイズ制限、RAG プロンプトインジェクション対策、CORS 引き締め、セキュリティヘッダーを実装
 6. **精度検証と改善**（✅ 完了）: 日本語ベンチマーク（18 メモ・24 問・4 カテゴリ）を作成し、Before（`vector_only`）の課題を実測特定したうえで、ハイブリッド検索（Dense Vector + 日本語 BM25 + RRF）＋関連度しきい値によるハルシネーション抑止を実装・再実測・レポート化
+7. **データ永続化と DB 1 本化（Neon PostgreSQL + `pgvector`）**（✅ 完了）: `migrations/0001_init_pgvector.sql` と `backend/migrate.py` を整備し、`DATABASE_URL` 設定時は Neon PostgreSQL + `pgvector` 1 本化（Pooled 接続＋`prepare_threshold=None`、Direct 接続マイグレーション、単一トランザクションでのメモ＆384次元ベクトル保存・削除）、未設定時はローカル SQLite + ChromaDB へ自動フォールバックする構成を実装・検証

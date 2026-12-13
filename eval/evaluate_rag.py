@@ -481,6 +481,8 @@ def run_evaluation(
     # 環境変数を保存して終了時に復元（実データや既存設定へ影響を与えない）
     original_chroma_path = os.environ.get("CHROMA_DB_PATH")
     original_gemini_key = os.environ.get("GEMINI_API_KEY")
+    original_database_url = os.environ.get("DATABASE_URL")
+    original_database_url_unpooled = os.environ.get("DATABASE_URL_UNPOOLED")
 
     use_gemini = False
     if with_gemini:
@@ -496,6 +498,9 @@ def run_evaluation(
     try:
         with tempfile.TemporaryDirectory(prefix="travel_shiori_eval_") as tmp_dir:
             os.environ["CHROMA_DB_PATH"] = str(Path(tmp_dir) / "chroma_db")
+            # クラウド DB へ接続しないよう一時的に PostgreSQL 環境変数を無効化
+            os.environ["DATABASE_URL"] = ""
+            os.environ["DATABASE_URL_UNPOOLED"] = ""
             if not use_gemini:
                 os.environ["GEMINI_API_KEY"] = ""
 
@@ -539,6 +544,14 @@ def run_evaluation(
             os.environ.pop("GEMINI_API_KEY", None)
         else:
             os.environ["GEMINI_API_KEY"] = original_gemini_key
+        if original_database_url is None:
+            os.environ.pop("DATABASE_URL", None)
+        else:
+            os.environ["DATABASE_URL"] = original_database_url
+        if original_database_url_unpooled is None:
+            os.environ.pop("DATABASE_URL_UNPOOLED", None)
+        else:
+            os.environ["DATABASE_URL_UNPOOLED"] = original_database_url_unpooled
 
     improved_examples = _select_improvement_examples(
         before_result["per_query"],

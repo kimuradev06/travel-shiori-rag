@@ -60,8 +60,9 @@ RUN pip install --no-cache-dir -r backend/requirements.txt
 RUN python -c "from pathlib import Path; from chromadb.utils.embedding_functions.onnx_mini_lm_l6_v2 import ONNXMiniLM_L6_V2; ONNXMiniLM_L6_V2.DOWNLOAD_PATH = Path('/opt/chroma_cache/onnx_models') / ONNXMiniLM_L6_V2.MODEL_NAME; ONNXMiniLM_L6_V2()._download_model_if_not_exists()" \
     && rm -f /opt/chroma_cache/onnx_models/all-MiniLM-L6-v2/onnx.tar.gz
 
-# バックエンド本体と、Stage 1 でビルドしたフロントエンド成果物をコピー
+# バックエンド本体、PostgreSQL マイグレーション SQL、Stage 1 でビルドしたフロントエンド成果物をコピー
 COPY backend/ ./backend/
+COPY migrations/ ./migrations/
 COPY --from=frontend-builder /frontend/dist ./frontend/dist
 
 # AWS Lambda は実行時に任意の非 root UID でプロセスを起動するため、

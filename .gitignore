@@ -1,8 +1,10 @@
 # Python virtual environment
 .venv/
 
-# Environment variables
+# Environment variables & Neon local config
 .env
+.env.local
+.neon
 
 # Python cache
 __pycache__/
