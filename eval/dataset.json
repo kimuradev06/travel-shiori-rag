@@ -1,0 +1,248 @@
+{
+  "scenario": "京都2泊3日グループ旅行",
+  "description": "旅行のしおり＋RAGアプリの検索精度・ハルシネーション抑止性能を定量評価するための日本語ベンチマークデータセット（自由メモ18件・質問24問・4カテゴリ）。",
+  "notes": [
+    {
+      "key": "shinkansen",
+      "content": "行きは東京駅 08:30 発の新幹線「のぞみ15号」7号車に乗車し、京都駅に 10:45 着予定。帰りは3日目の京都駅 18:12 発「のぞみ48号」で東京へ戻る。"
+    },
+    {
+      "key": "meeting",
+      "content": "1日目の集合は朝 08:00 に東京駅・新幹線中央乗換口の待合スペース。スマートEXの交通系ICカード紐づけは前日までに各自済ませておくこと。"
+    },
+    {
+      "key": "hotel_checkin",
+      "content": "宿泊先は烏丸五条の「ホテルカンラ京都」。チェックインは 15:00 から、チェックアウトは 11:00 まで。1日目の朝 09:00 以降ならチェックイン前でもフロントでスーツケースを預けられる。"
+    },
+    {
+      "key": "hotel_cancel",
+      "content": "ホテルのキャンセル規定は、宿泊3日前から料金の20%、前日は50%、当日キャンセルおよび無連絡不泊は100%。現地決済でクレジットカードと電子マネーに対応。"
+    },
+    {
+      "key": "rainy_plan",
+      "content": "雨が降ったときの代替案は、屋外の清水寺散策を翌日に回し、京都鉄道博物館・錦市場のアーケード食べ歩き・京都国際マンガミュージアムに切り替える。"
+    },
+    {
+      "key": "allergy",
+      "content": "同行者の佐藤さんは甲殻類（エビ・カニ）のアレルギーがあるため、居酒屋や京料理の予約時に必ず除外をお願いすること。そば・卵・乳製品は問題なし。"
+    },
+    {
+      "key": "dinner_day1",
+      "content": "1日目の夕食は先斗町の「京おばんざい 花もも」を 19:00 に4名で予約済み。予算は1人あたり4,500円前後で、奥の半個室を希望してある。"
+    },
+    {
+      "key": "lunch_day2",
+      "content": "2日目の嵐山エリアでの昼食とカフェ候補は、「嵐山よしむら」の十割そばと、渡月橋近くの「% ARABICA 京都嵐山」のカフェラテ。昼時は大行列なので11時台が狙い目。"
+    },
+    {
+      "key": "matcha_cafe",
+      "content": "祇園の甘いもの候補は「茶寮都路里 祇園本店」の特選都路里パフェと鴨川沿いの抹茶カフェ。開店直後の 10:00〜11:00 に行くと待ち時間が少ない。"
+    },
+    {
+      "key": "souvenir",
+      "content": "お土産の本命は満月の「阿闍梨餅」。京都駅構内のギフトキヨスクやジェイアール京都伊勢丹の地下1階で買える（日持ちは製造日から5日ほど）。職場用には生八ツ橋「おたべ」の小分け箱を買う予定。"
+    },
+    {
+      "key": "budget",
+      "content": "今回の旅行予算は交通費・宿泊費込みで1人あたり約55,000円。現地の食事代や拝観料の立て替えは割り勘アプリに記録し、最終日の帰りの新幹線内でまとめて精算する。"
+    },
+    {
+      "key": "transit",
+      "content": "京都市内の移動は地下鉄と市バスを併用する。地下鉄・バス1日券（大人1,100円）は1日に3回以上乗る2日目に買うとお得。普段はモバイルSuicaやICOCAがそのまま使える。"
+    },
+    {
+      "key": "locker",
+      "content": "3日目にチェックアウトした後の荷物は、京都駅の中央口地下1階にある大型コインロッカー（1日700円）か、駅の手荷物一時預かり所「クローク」（1個800円）に預ける。"
+    },
+    {
+      "key": "temple_hours",
+      "content": "清水寺は早朝 06:00 から開門しているので、人混みを避けるなら朝7時台に参拝するのがおすすめ。永観堂の夜間拝観ライトアップは 17:30〜20:30 が最終受付。"
+    },
+    {
+      "key": "rental_kimono",
+      "content": "2日目の午後に祇園で着物レンタルをする場合、店舗への返却期限は当日 17:30 まで。翌日返却オプションを使う場合は追加1,100円かかる。"
+    },
+    {
+      "key": "packing_extra",
+      "content": "11月の京都は朝晩かなり冷え込むため、ウルトラライトダウンや使い捨てカイロがあると安心。お寺の石段や坂道が多いので履き慣れたスニーカー必須、折りたたみ傘とモバイルバッテリーも持参。"
+    },
+    {
+      "key": "emergency",
+      "content": "体調不良に備えてマイナ保険証と常備薬（酔い止め・胃腸薬・鎮痛剤）を各自持参。京都駅近くのドラッグストアは地下街ポルタ内にあり夜21時まで営業している。"
+    },
+    {
+      "key": "wifi_power",
+      "content": "客室には無料Wi-Fiと枕元USBコンセントあり。旅行中に撮った写真は Google フォトの共有アルバムに毎晩まとめてアップロードする約束。"
+    }
+  ],
+  "queries": [
+    {
+      "id": "q01",
+      "category": "exact",
+      "query": "行きに乗る新幹線はのぞみ何号？",
+      "expected_note_keys": ["shinkansen"],
+      "answerable": true
+    },
+    {
+      "id": "q02",
+      "category": "exact",
+      "query": "阿闍梨餅はどこで買える？",
+      "expected_note_keys": ["souvenir"],
+      "answerable": true
+    },
+    {
+      "id": "q03",
+      "category": "exact",
+      "query": "ホテルカンラ京都のチェックインは何時から？",
+      "expected_note_keys": ["hotel_checkin"],
+      "answerable": true
+    },
+    {
+      "id": "q04",
+      "category": "exact",
+      "query": "先斗町の京おばんざい 花ももは何時に予約してる？",
+      "expected_note_keys": ["dinner_day1"],
+      "answerable": true
+    },
+    {
+      "id": "q05",
+      "category": "exact",
+      "query": "京都駅の手荷物一時預かり所クロークの料金は？",
+      "expected_note_keys": ["locker"],
+      "answerable": true
+    },
+    {
+      "id": "q06",
+      "category": "exact",
+      "query": "永観堂の夜間拝観ライトアップは何時まで受付？",
+      "expected_note_keys": ["temple_hours"],
+      "answerable": true
+    },
+    {
+      "id": "q07",
+      "category": "paraphrase",
+      "query": "天気が悪くて雨が降ったらどこに行く？",
+      "expected_note_keys": ["rainy_plan"],
+      "answerable": true
+    },
+    {
+      "id": "q08",
+      "category": "paraphrase",
+      "query": "宿を直前で取り消すとキャンセル料はどれくらいかかる？",
+      "expected_note_keys": ["hotel_cancel"],
+      "answerable": true
+    },
+    {
+      "id": "q09",
+      "category": "paraphrase",
+      "query": "お金の立て替えや割り勘はどうやって精算する？",
+      "expected_note_keys": ["budget"],
+      "answerable": true
+    },
+    {
+      "id": "q10",
+      "category": "paraphrase",
+      "query": "市内の移動で地下鉄やバスのお得な切符はある？",
+      "expected_note_keys": ["transit"],
+      "answerable": true
+    },
+    {
+      "id": "q11",
+      "category": "paraphrase",
+      "query": "着物を借りたとき何時までに返せばいい？",
+      "expected_note_keys": ["rental_kimono"],
+      "answerable": true
+    },
+    {
+      "id": "q12",
+      "category": "paraphrase",
+      "query": "撮った写真をみんなで共有する方法は？",
+      "expected_note_keys": ["wifi_power"],
+      "answerable": true
+    },
+    {
+      "id": "q13",
+      "category": "detail",
+      "query": "1日目の集合場所と時間はどこ？",
+      "expected_note_keys": ["meeting"],
+      "answerable": true
+    },
+    {
+      "id": "q14",
+      "category": "detail",
+      "query": "食べられない食材がある人やアレルギーの注意点は？",
+      "expected_note_keys": ["allergy"],
+      "answerable": true
+    },
+    {
+      "id": "q15",
+      "category": "detail",
+      "query": "嵐山での昼食やカフェの候補は何だった？",
+      "expected_note_keys": ["lunch_day2"],
+      "answerable": true
+    },
+    {
+      "id": "q16",
+      "category": "detail",
+      "query": "祇園の抹茶パフェは何時ごろ行くと空いてる？",
+      "expected_note_keys": ["matcha_cafe"],
+      "answerable": true
+    },
+    {
+      "id": "q17",
+      "category": "detail",
+      "query": "冷え込み対策の防寒着や靴など持ち物の注意点は？",
+      "expected_note_keys": ["packing_extra"],
+      "answerable": true
+    },
+    {
+      "id": "q18",
+      "category": "detail",
+      "query": "体調不良のときに薬を買えるドラッグストアはある？",
+      "expected_note_keys": ["emergency"],
+      "answerable": true
+    },
+    {
+      "id": "q19",
+      "category": "unanswerable",
+      "query": "ホテルに大浴場やサウナはありますか？",
+      "expected_note_keys": [],
+      "answerable": false
+    },
+    {
+      "id": "q20",
+      "category": "unanswerable",
+      "query": "帰りの飛行機の便名と搭乗口は？",
+      "expected_note_keys": [],
+      "answerable": false
+    },
+    {
+      "id": "q21",
+      "category": "unanswerable",
+      "query": "パスポートやビザは必要ですか？",
+      "expected_note_keys": [],
+      "answerable": false
+    },
+    {
+      "id": "q22",
+      "category": "unanswerable",
+      "query": "レンタカーの車種と返却営業所を教えて",
+      "expected_note_keys": [],
+      "answerable": false
+    },
+    {
+      "id": "q23",
+      "category": "unanswerable",
+      "query": "朝食バイキングのメニューと営業時間は？",
+      "expected_note_keys": [],
+      "answerable": false
+    },
+    {
+      "id": "q24",
+      "category": "unanswerable",
+      "query": "USJのエクスプレスパスはもう買った？",
+      "expected_note_keys": [],
+      "answerable": false
+    }
+  ]
+}

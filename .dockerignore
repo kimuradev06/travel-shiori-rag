@@ -25,8 +25,9 @@ frontend/node_modules
 frontend/dist
 dist
 
-# テスト・ドキュメント・デプロイ定義（実行イメージには不要）
+# テスト・評価・ドキュメント・デプロイ定義（実行イメージには不要）
 tests
+eval
 README.md
 Dockerfile
 Dockerfile.lambda

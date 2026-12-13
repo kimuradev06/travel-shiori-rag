@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from collections import Counter
 import logging
+import math
 import os
 from pathlib import Path
 import re
+from typing import Literal
 import unicodedata
 
 import chromadb
@@ -44,6 +47,105 @@ PROMPT_INJECTION_REFUSAL_MESSAGE = (
     "旅行メモの内容に関する質問のみ回答できます。"
     "システム設定の変更や指示の開示などには対応できません。"
     "旅程・行きたい場所・持ち物などについて質問してください。"
+)
+
+NO_RELEVANT_NOTE_MESSAGE = (
+    "登録されている旅行メモには、この質問に該当する情報が見つかりませんでした。"
+)
+
+# 検索モードの型定義（評価スクリプトで Before=vector_only / After=hybrid を比較可能にする）
+SearchMode = Literal["hybrid", "vector_only"]
+
+# --- ハイブリッド検索（Dense Vector + 日本語 Sparse BM25 + RRF）の設定 ---
+# ※ 外部の形態素解析器（MeCab/Sudachi 等）を入れずに Lambda イメージを軽量に保ちつつ、
+#    日本語の固有名詞・表記ゆれ・未記載質問（ハルシネーション誘発）へ汎用的に対応する。
+
+BM25_K1 = 1.5
+BM25_B = 0.75
+# メモ件数が極端に少ないしおり（1〜10件）でも IDF が潰れないようにするための仮想文書数下限
+BM25_MIN_EFFECTIVE_DOCS = 12
+
+# RRF（Reciprocal Rank Fusion）のパラメータ
+# ChromaDB デフォルトの all-MiniLM-L6-v2 は英語中心モデルのため、日本語検索では
+# BM25 側に高めの重みを置きつつ、意味的な近さ・タイブレークにベクトル順位を融合する。
+RRF_K = 20
+RRF_WEIGHT_BM25 = 0.75
+RRF_WEIGHT_VECTOR = 0.25
+
+# 関連度しきい値（ハルシネーション抑止ゲート）
+# - 質問内の重要語（IDF 重み付き）のうち一定割合以上が一致し、BM25 スコアも基準以上なら採用
+# - 英語質問や強い意味一致など、ベクトル距離が非常に近い場合も補完的に採用
+HYBRID_MIN_QUERY_COVERAGE = 0.25
+HYBRID_MIN_BM25_SCORE = 1.0
+HYBRID_STRONG_VECTOR_DISTANCE = 0.55
+HYBRID_STRONG_VECTOR_MIN_COVERAGE = 0.15
+HYBRID_VERY_STRONG_VECTOR_DISTANCE = 0.45
+
+# 日本語の助詞・助動詞・疑問詞など検索ノイズになりやすいひらがな機能語（汎用リスト）
+_JA_HIRAGANA_STOPWORDS: frozenset[str] = frozenset(
+    {
+        "の", "は", "が", "を", "に", "へ", "と", "で", "や", "も", "か", "ね", "よ", "な", "わ",
+        "から", "まで", "より", "ほど", "など", "って", "という", "として", "について", "における",
+        "こと", "もの", "ため", "よう", "ところ", "わけ", "はず", "まま",
+        "ある", "いる", "する", "なる", "できる", "おく", "くる", "いく", "みる", "しまう",
+        "あり", "おり", "して", "した", "され", "れる", "られる", "せる", "させる", "えて", "える",
+        "です", "ます", "でした", "ました", "ません", "ない", "なかった", "でしょう",
+        "ですか", "ますか", "ありますか", "でしょうか", "ください", "ほしい",
+        "どこ", "いつ", "だれ", "なに", "なん", "どう", "どれ", "どの", "どちら", "いくら", "いくつ",
+        "どれくらい", "どのくらい", "どんな", "どうやって", "どうして", "なぜ",
+        "これ", "それ", "あれ", "この", "その", "あの", "ここ", "そこ", "あそこ",
+        "もう", "まだ", "また", "とても", "かなり", "ちょっと", "すこし", "みんな", "みんなで",
+        "いい", "よい", "よいか", "いいか", "ばいい", "たら", "なら", "れば", "とき", "ときに",
+        "ごろ", "くらい", "ぐらい", "だけ", "しか", "ばかり", "でも", "けど", "けれど", "ので", "のに",
+        "おしえて", "あるの", "なの", "かな", "だっけ", "だった", "てる", "ている",
+        "てある", "ておく", "てみる", "てくる", "ていく", "てしまう", "った", "りの", "にする", "になる",
+        "られる", "られない", "べられる", "べられない", "けられる", "すと", "かかる", "かから",
+    }
+)
+
+# 単独の1文字漢字では話題を特定しにくい汎用漢字（熟語の一部としてはそのまま評価する）
+_JA_GENERIC_SINGLE_KANJI: frozenset[str] = frozenset(
+    {
+        "何", "時", "日", "人", "方", "中", "前", "後", "上", "下", "的", "用", "名", "円", "分",
+        "点", "所", "事", "物", "者", "目", "回", "個", "件", "番", "号", "今", "行", "見", "言",
+        "思", "知", "教", "出", "入", "大", "小", "多", "少", "高", "安", "新", "古", "良", "悪",
+        "気", "対", "策", "注", "意", "法", "必", "要",
+    }
+)
+
+# 質問の枠組みとして頻出するメタ名詞（除外はせず、重みを抑えて本題キーワードを優先する）
+_JA_QUESTION_META_NOUNS: frozenset[str] = frozenset(
+    {
+        "候補", "予定", "情報", "詳細", "内容", "方法", "注意点", "注意", "対策",
+        "確認", "必要", "おすすめ", "オススメ", "今回", "旅行", "場所", "時間",
+    }
+)
+
+# 質問文中の「何時」「何号」「何円」などの疑問表現を前処理で分離する正規表現
+_JA_INTERROGATIVE_RE = re.compile(r"何[時日人円分号個階回番処歳名泊度枚本台隻両軒件]?")
+
+# 文字種（漢字 / カタカナ / 英数字 / ひらがな）の境界で塊を切り出す正規表現
+_SCRIPT_TOKEN_RE = re.compile(
+    r"([\u4e00-\u9fff々〆ヵヶ]+)"
+    r"|([\u30a1-\u30faー]+)"
+    r"|([a-z0-9]+)"
+    r"|([\u3041-\u3096ー]+)"
+)
+
+# ひらがな塊の「先頭」にくっついた助詞を剥がすためのリスト（長い順）
+_HIRA_PREFIX_TOKENS: tuple[str, ...] = (
+    "から", "まで", "では", "には", "とは", "への", "での", "にも", "でも",
+    "って", "ので", "のに", "は", "が", "を", "に", "で", "と", "の", "も", "や", "へ",
+)
+
+# ひらがな塊の「末尾」にくっついた助詞・疑問語尾を剥がすためのリスト（長い順）
+_HIRA_SUFFIX_TOKENS: tuple[str, ...] = (
+    "ですか", "ますか", "ありますか", "でしょうか", "ください",
+    "はどこ", "はいつ", "はだれ", "はなに", "はどう",
+    "どこ", "いつ", "だれ", "なに", "どう", "あるの", "だっけ", "だった",
+    "にする", "になる", "から", "まで", "では", "には", "とは", "への",
+    "での", "にも", "でも", "って", "ので", "のに", "たり", "たら", "なら",
+    "して", "した", "は", "が", "を", "に", "で", "と", "の", "も", "や", "へ", "か",
 )
 
 # 制御文字（改行 \n とタブ \t は除外）を除去するための正規表現
@@ -208,6 +310,293 @@ def _build_structured_user_prompt(query: str, sources: list[dict]) -> str:
     )
 
 
+def _strip_hiragana_edges(chunk: str) -> str:
+    """ひらがな塊の前後から助詞や疑問語尾を取り除く。"""
+    stripped = chunk
+    changed = True
+    while changed and len(stripped) >= 2:
+        changed = False
+        for edge in _HIRA_PREFIX_TOKENS:
+            if stripped.startswith(edge) and len(stripped) - len(edge) >= 2:
+                stripped = stripped[len(edge) :]
+                changed = True
+                break
+        for edge in _HIRA_SUFFIX_TOKENS:
+            if stripped.endswith(edge) and len(stripped) - len(edge) >= 2:
+                stripped = stripped[: -len(edge)]
+                changed = True
+                break
+    return stripped
+
+
+def _extract_chunk_subtokens(kind: str, chunk: str) -> dict[str, float]:
+    """1つの文字種塊から重み付きトークン（語塊 + 2-gram / 3-gram 等）を抽出する。
+
+    長いカタカナ語や熟語が大量の n-gram で他語を圧倒しないよう、
+    1塊あたりの合計重みを正規化（通常名詞=1.0 / 単漢字・ひらがな等=0.35〜0.5）する。
+    """
+    raw: dict[str, float] = {}
+    length = len(chunk)
+
+    if kind == "kanji":
+        if length == 1:
+            if chunk not in _JA_GENERIC_SINGLE_KANJI:
+                raw[f"k:{chunk}"] = 1.0
+        else:
+            raw[f"k:{chunk}"] = 2.0
+            if length >= 3:
+                for i in range(length - 1):
+                    raw.setdefault(f"k:{chunk[i : i + 2]}", 1.2)
+            if length >= 4:
+                for i in range(length - 2):
+                    raw.setdefault(f"k:{chunk[i : i + 3]}", 1.4)
+            # 「宿⇔宿泊」「返⇔返却」「薬⇔常備薬」など活用・熟語ゆれを拾うため単漢字も低重みで付与
+            for ch in chunk:
+                if ch not in _JA_GENERIC_SINGLE_KANJI:
+                    raw.setdefault(f"k:{ch}", 0.45)
+    elif kind == "kata":
+        if length >= 2:
+            raw[f"c:{chunk}"] = 2.0
+            if length >= 3:
+                for i in range(length - 1):
+                    raw.setdefault(f"c:{chunk[i : i + 2]}", 0.9)
+            if length >= 4:
+                for i in range(length - 2):
+                    raw.setdefault(f"c:{chunk[i : i + 3]}", 1.2)
+    elif kind == "alnum":
+        raw[f"a:{chunk}"] = 1.6 if length >= 2 else 0.5
+    elif kind == "hira":
+        if chunk in _JA_HIRAGANA_STOPWORDS or length < 2:
+            return {}
+        stripped = _strip_hiragana_edges(chunk)
+        if stripped in _JA_HIRAGANA_STOPWORDS or len(stripped) < 2:
+            return {}
+        s_len = len(stripped)
+        if s_len >= 3:
+            raw[f"h:{stripped}"] = 1.2
+        if s_len >= 4:
+            for i in range(s_len - 2):
+                trigram = stripped[i : i + 3]
+                if trigram not in _JA_HIRAGANA_STOPWORDS:
+                    raw.setdefault(f"h:{trigram}", 0.7)
+        for i in range(s_len - 1):
+            bigram = stripped[i : i + 2]
+            if bigram not in _JA_HIRAGANA_STOPWORDS:
+                raw.setdefault(f"h:{bigram}", 0.35)
+
+    if not raw:
+        return {}
+
+    if chunk in _JA_QUESTION_META_NOUNS:
+        target_mass = 0.25
+    elif kind == "hira":
+        target_mass = 0.35
+    elif (kind == "alnum" and length == 1) or (kind == "kanji" and length == 1):
+        target_mass = 0.5
+    else:
+        target_mass = 1.0
+
+    total = sum(raw.values())
+    return {token: (weight / total) * target_mass for token, weight in raw.items()}
+
+
+def _normalize_japanese_text(text: str, *, strip_interrogatives: bool = False) -> str:
+    """NFKC 正規化・小文字化を行い、質問文では必要に応じて疑問語を分離する。"""
+    normalized = unicodedata.normalize("NFKC", text).lower()
+    if strip_interrogatives:
+        normalized = _JA_INTERROGATIVE_RE.sub(" ", normalized)
+    return normalized
+
+
+def tokenize_japanese_query(text: str) -> dict[str, float]:
+    """日本語の質問文から、BM25 およびクエリ網羅率計算用の重み付きトークン辞書を作る。"""
+    normalized = _normalize_japanese_text(text, strip_interrogatives=True)
+    weights: dict[str, float] = {}
+    for match in _SCRIPT_TOKEN_RE.finditer(normalized):
+        kanji, kata, alnum, hira = match.groups()
+        if kanji:
+            kind, value = "kanji", kanji
+        elif kata:
+            kind, value = "kata", kata
+        elif alnum:
+            kind, value = "alnum", alnum
+        else:
+            kind, value = "hira", hira
+        for token, weight in _extract_chunk_subtokens(kind, value).items():
+            weights[token] = weights.get(token, 0.0) + weight
+    return weights
+
+
+def tokenize_japanese_document(text: str) -> Counter[str]:
+    """日本語メモ本文から、BM25 用のトークン出現回数（TF）を算出する。"""
+    normalized = _normalize_japanese_text(text, strip_interrogatives=False)
+    counts: Counter[str] = Counter()
+    for match in _SCRIPT_TOKEN_RE.finditer(normalized):
+        kanji, kata, alnum, hira = match.groups()
+        if kanji:
+            kind, value = "kanji", kanji
+        elif kata:
+            kind, value = "kata", kata
+        elif alnum:
+            kind, value = "alnum", alnum
+        else:
+            kind, value = "hira", hira
+        for token in _extract_chunk_subtokens(kind, value):
+            counts[token] += 1
+    return counts
+
+
+def _vector_only_retrieve(
+    collection,
+    share_id: str,
+    query: str,
+    top_k: int,
+    total_notes: int,
+) -> list[dict]:
+    """従来のベクトル検索のみ（しきい値なし）で上位メモを取得する（Before ベースライン）。"""
+    n_results = min(top_k, total_notes)
+    result = collection.query(
+        query_texts=[query],
+        n_results=n_results,
+        where={"share_id": share_id},
+    )
+
+    documents = (result.get("documents") or [[]])[0]
+    metadatas = (result.get("metadatas") or [[]])[0]
+    distances = (result.get("distances") or [[]])[0]
+
+    sources: list[dict] = []
+    for index, doc in enumerate(documents):
+        metadata = metadatas[index] if index < len(metadatas) else {}
+        distance = distances[index] if index < len(distances) else None
+        sources.append(
+            {
+                "note_id": int(metadata.get("note_id", 0)),
+                "content": doc,
+                "distance": float(distance) if distance is not None else None,
+            }
+        )
+    return sources
+
+
+def _hybrid_retrieve(
+    collection,
+    share_id: str,
+    query: str,
+    top_k: int,
+    docs_with_ids: list[tuple[int, str]],
+) -> list[dict]:
+    """Dense Vector（ChromaDB）＋ 日本語 Sparse BM25 ＋ RRF 融合 ＋ 関連度しきい値で検索する。
+
+    ※ 必ず docs_with_ids（同一 share_id のメモのみ）と where={"share_id": share_id} を使い、
+       別しおりのメモが BM25 統計（DF・平均長）にもランキングにも一切混ざらないことを保証する。
+    """
+    total_notes = len(docs_with_ids)
+    if total_notes == 0:
+        return []
+
+    # 1. 同一 share_id のメモ群に対して日本語トークン化・DF・平均長を計算
+    doc_tf_maps = [tokenize_japanese_document(content) for _, content in docs_with_ids]
+    doc_lengths = [sum(tf_map.values()) for tf_map in doc_tf_maps]
+    doc_freq: Counter[str] = Counter()
+    for tf_map in doc_tf_maps:
+        for token in tf_map:
+            doc_freq[token] += 1
+
+    avg_doc_len = (sum(doc_lengths) / total_notes) or 1.0
+    effective_n = max(total_notes, BM25_MIN_EFFECTIVE_DOCS)
+
+    def _idf(token: str) -> float:
+        df = doc_freq.get(token, 0)
+        return math.log(1.0 + (effective_n - df + 0.5) / (df + 0.5))
+
+    query_weights = tokenize_japanese_query(query)
+    total_query_mass = sum(_idf(token) * weight for token, weight in query_weights.items())
+
+    # 2. ChromaDB の Dense Vector 検索（同一 share_id 内の全件順位と距離を取得）
+    vector_result = collection.query(
+        query_texts=[query],
+        n_results=total_notes,
+        where={"share_id": share_id},
+    )
+    vec_metadatas = (vector_result.get("metadatas") or [[]])[0]
+    vec_distances = (vector_result.get("distances") or [[]])[0]
+
+    vector_rank: dict[int, int] = {}
+    vector_distance: dict[int, float] = {}
+    for rank, metadata in enumerate(vec_metadatas, start=1):
+        note_id = int(metadata.get("note_id", 0))
+        distance = vec_distances[rank - 1] if (rank - 1) < len(vec_distances) else None
+        vector_rank[note_id] = rank
+        if distance is not None:
+            vector_distance[note_id] = float(distance)
+
+    # 3. 各メモの BM25 スコアと IDF 重み付きクエリ網羅率（coverage）を計算
+    bm25_scores: dict[int, float] = {}
+    coverage_scores: dict[int, float] = {}
+
+    for (note_id, _content), tf_map, doc_len in zip(docs_with_ids, doc_tf_maps, doc_lengths):
+        bm25 = 0.0
+        matched_mass = 0.0
+        for token, weight in query_weights.items():
+            tf = tf_map.get(token, 0)
+            if tf > 0:
+                token_idf = _idf(token)
+                denom = tf + BM25_K1 * (1.0 - BM25_B + BM25_B * (doc_len / avg_doc_len))
+                bm25 += weight * token_idf * (tf * (BM25_K1 + 1.0)) / denom
+                matched_mass += token_idf * weight
+        bm25_scores[note_id] = bm25
+        coverage_scores[note_id] = (matched_mass / total_query_mass) if total_query_mass > 0 else 0.0
+
+    # BM25 > 0 のメモのみ BM25 順位を付与（完全不一致メモには BM25 加点しない）
+    bm25_ranked_ids = sorted(
+        [(note_id, score) for note_id, score in bm25_scores.items() if score > 0.0],
+        key=lambda item: item[1],
+        reverse=True,
+    )
+    bm25_rank: dict[int, int] = {
+        note_id: rank for rank, (note_id, _) in enumerate(bm25_ranked_ids, start=1)
+    }
+
+    # 4. 関連度しきい値（ゲート）で無関係メモを除外し、通過候補を RRF で融合ランキング
+    candidates: list[tuple[float, float, float, int, str, float | None]] = []
+    for note_id, content in docs_with_ids:
+        bm25 = bm25_scores[note_id]
+        coverage = coverage_scores[note_id]
+        distance = vector_distance.get(note_id)
+        dist_val = distance if distance is not None else 2.0
+
+        passes_lexical = (
+            coverage >= HYBRID_MIN_QUERY_COVERAGE and bm25 >= HYBRID_MIN_BM25_SCORE
+        )
+        passes_vector = (
+            (dist_val <= HYBRID_STRONG_VECTOR_DISTANCE and coverage >= HYBRID_STRONG_VECTOR_MIN_COVERAGE)
+            or (dist_val <= HYBRID_VERY_STRONG_VECTOR_DISTANCE)
+        )
+
+        if not (passes_lexical or passes_vector):
+            continue
+
+        rrf_score = 0.0
+        if note_id in bm25_rank:
+            rrf_score += RRF_WEIGHT_BM25 / (RRF_K + bm25_rank[note_id])
+        if note_id in vector_rank:
+            rrf_score += RRF_WEIGHT_VECTOR / (RRF_K + vector_rank[note_id])
+
+        candidates.append((rrf_score, bm25, -dist_val, note_id, content, distance))
+
+    candidates.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+
+    return [
+        {
+            "note_id": note_id,
+            "content": content,
+            "distance": distance,
+        }
+        for _rrf, _bm25, _neg_dist, note_id, content, distance in candidates[:top_k]
+    ]
+
+
 def _generate_answer_with_gemini(query: str, sources: list[dict], api_key: str) -> str:
     """検索ヒットしたメモを根拠に Gemini で日本語の回答を生成する。"""
     contents = _build_structured_user_prompt(query=query, sources=sources)
@@ -225,7 +614,63 @@ def _generate_answer_with_gemini(query: str, sources: list[dict], api_key: str) 
     return (response.text or "").strip()
 
 
-def search_notes_with_rag(share_id: str, query: str, top_k: int = 5) -> dict:
+def retrieve_notes(
+    share_id: str,
+    query: str,
+    top_k: int = 5,
+    search_mode: SearchMode = "hybrid",
+) -> list[dict]:
+    """指定したしおりのメモから関連メモのみを検索して返す（評価・テストからも直接利用可能）。"""
+    sanitized_query = sanitize_text_for_llm(query)
+    if not sanitized_query:
+        return []
+
+    if search_mode not in {"hybrid", "vector_only"}:
+        raise ValueError(f"未対応の search_mode です: {search_mode}")
+
+    collection = get_notes_collection()
+    if search_mode == "vector_only":
+        existing = collection.get(where={"share_id": share_id}, include=[])
+        total_notes = len(existing.get("ids", []))
+        if total_notes == 0:
+            return []
+        return _vector_only_retrieve(
+            collection=collection,
+            share_id=share_id,
+            query=sanitized_query,
+            top_k=top_k,
+            total_notes=total_notes,
+        )
+
+    existing = collection.get(
+        where={"share_id": share_id},
+        include=["documents", "metadatas"],
+    )
+    documents = existing.get("documents") or []
+    metadatas = existing.get("metadatas") or []
+    if not documents:
+        return []
+
+    docs_with_ids: list[tuple[int, str]] = []
+    for index, doc in enumerate(documents):
+        metadata = metadatas[index] if index < len(metadatas) else {}
+        docs_with_ids.append((int(metadata.get("note_id", 0)), str(doc)))
+
+    return _hybrid_retrieve(
+        collection=collection,
+        share_id=share_id,
+        query=sanitized_query,
+        top_k=top_k,
+        docs_with_ids=docs_with_ids,
+    )
+
+
+def search_notes_with_rag(
+    share_id: str,
+    query: str,
+    top_k: int = 5,
+    search_mode: SearchMode = "hybrid",
+) -> dict:
     """指定したしおりのメモだけを対象に RAG 検索を行う。"""
     sanitized_query = sanitize_text_for_llm(query)
     if not sanitized_query:
@@ -246,41 +691,64 @@ def search_notes_with_rag(share_id: str, query: str, top_k: int = 5) -> dict:
             "used_gemini": False,
         }
 
+    if search_mode not in {"hybrid", "vector_only"}:
+        raise ValueError(f"未対応の search_mode です: {search_mode}")
+
     collection = get_notes_collection()
 
     # 必ず where={"share_id": share_id} でそのしおりのメモだけに絞り込む
-    existing = collection.get(where={"share_id": share_id}, include=[])
-    total_notes = len(existing.get("ids", []))
-    if total_notes == 0:
+    if search_mode == "vector_only":
+        existing = collection.get(where={"share_id": share_id}, include=[])
+        total_notes = len(existing.get("ids", []))
+        if total_notes == 0:
+            return {
+                "query": sanitized_query,
+                "answer": "このしおりにはまだ自由メモが登録されていません。メモを追加してから検索してください。",
+                "sources": [],
+                "used_gemini": False,
+            }
+        sources = _vector_only_retrieve(
+            collection=collection,
+            share_id=share_id,
+            query=sanitized_query,
+            top_k=top_k,
+            total_notes=total_notes,
+        )
+    else:
+        existing = collection.get(
+            where={"share_id": share_id},
+            include=["documents", "metadatas"],
+        )
+        documents = existing.get("documents") or []
+        metadatas = existing.get("metadatas") or []
+        if not documents:
+            return {
+                "query": sanitized_query,
+                "answer": "このしおりにはまだ自由メモが登録されていません。メモを追加してから検索してください。",
+                "sources": [],
+                "used_gemini": False,
+            }
+        docs_with_ids = [
+            (int((metadatas[i] if i < len(metadatas) else {}).get("note_id", 0)), str(doc))
+            for i, doc in enumerate(documents)
+        ]
+        sources = _hybrid_retrieve(
+            collection=collection,
+            share_id=share_id,
+            query=sanitized_query,
+            top_k=top_k,
+            docs_with_ids=docs_with_ids,
+        )
+
+    # 関連度しきい値を超えるメモが 0 件なら Gemini を呼ばず明確に「該当なし」を返す
+    # （ハルシネーション抑止と無駄な API コスト削減を同時に実現）
+    if not sources:
         return {
             "query": sanitized_query,
-            "answer": "このしおりにはまだ自由メモが登録されていません。メモを追加してから検索してください。",
+            "answer": NO_RELEVANT_NOTE_MESSAGE,
             "sources": [],
             "used_gemini": False,
         }
-
-    n_results = min(top_k, total_notes)
-    result = collection.query(
-        query_texts=[sanitized_query],
-        n_results=n_results,
-        where={"share_id": share_id},
-    )
-
-    documents = (result.get("documents") or [[]])[0]
-    metadatas = (result.get("metadatas") or [[]])[0]
-    distances = (result.get("distances") or [[]])[0]
-
-    sources: list[dict] = []
-    for index, doc in enumerate(documents):
-        metadata = metadatas[index] if index < len(metadatas) else {}
-        distance = distances[index] if index < len(distances) else None
-        sources.append(
-            {
-                "note_id": int(metadata.get("note_id", 0)),
-                "content": doc,
-                "distance": float(distance) if distance is not None else None,
-            }
-        )
 
     api_key = get_gemini_api_key()
     if api_key in PLACEHOLDER_API_KEYS:

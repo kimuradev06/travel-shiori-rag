@@ -202,17 +202,30 @@ class TravelShioriApiTestCase(unittest.TestCase):
         )
         self.assertEqual(note_okinawa.status_code, 201)
 
-        # しおりAで検索しても、しおりB（沖縄）のメモが混ざらないこと
-        search_res = self.client.post(
+        # しおりAで沖縄の質問を検索しても、しおりB（沖縄）のメモが混ざらず、
+        # 関連度しきい値により無関係な京都メモも返さないこと（ハルシネーション抑止）
+        search_unrelated = self.client.post(
             f"/api/trips/{trip_kyoto['share_id']}/rag/search",
             json={"query": "美ら海水族館とステーキ", "top_k": 5},
+        )
+        self.assertEqual(search_unrelated.status_code, 200)
+        unrelated_body = search_unrelated.json()
+        self.assertFalse(unrelated_body["used_gemini"])
+        self.assertEqual(unrelated_body["sources"], [])
+        self.assertEqual(unrelated_body["answer"], rag.NO_RELEVANT_NOTE_MESSAGE)
+
+        # しおりAに関連する質問なら京都メモがヒットし、APIキー未設定時はフォールバック回答になること
+        search_res = self.client.post(
+            f"/api/trips/{trip_kyoto['share_id']}/rag/search",
+            json={"query": "雨の日の代替案は？", "top_k": 5},
         )
         self.assertEqual(search_res.status_code, 200)
         body = search_res.json()
         self.assertFalse(body["used_gemini"])
         self.assertIn("GEMINI_API_KEY が未設定", body["answer"])
         returned_contents = [s["content"] for s in body["sources"]]
-        self.assertEqual(len(returned_contents), 2)
+        self.assertGreaterEqual(len(returned_contents), 1)
+        self.assertIn("京都鉄道博物館", returned_contents[0])
         for content in returned_contents:
             self.assertNotIn("美ら海水族館", content)
             self.assertNotIn("沖縄", content)
@@ -226,12 +239,21 @@ class TravelShioriApiTestCase(unittest.TestCase):
         detail_kyoto = self.client.get(f"/api/trips/{trip_kyoto['share_id']}").json()
         self.assertEqual(len(detail_kyoto["notes"]), 1)
 
+        # 削除済みメモのみに該当していた質問は sources=[] になり、削除済みメモが復活しないこと
         search_after_delete = self.client.post(
             f"/api/trips/{trip_kyoto['share_id']}/rag/search",
             json={"query": "抹茶カフェ", "top_k": 5},
         )
         self.assertEqual(search_after_delete.status_code, 200)
-        remaining_contents = [s["content"] for s in search_after_delete.json()["sources"]]
+        self.assertEqual(search_after_delete.json()["sources"], [])
+
+        # 残っているメモに対する検索は引き続きヒットすること
+        search_remaining = self.client.post(
+            f"/api/trips/{trip_kyoto['share_id']}/rag/search",
+            json={"query": "京都鉄道博物館", "top_k": 5},
+        )
+        self.assertEqual(search_remaining.status_code, 200)
+        remaining_contents = [s["content"] for s in search_remaining.json()["sources"]]
         self.assertEqual(len(remaining_contents), 1)
         self.assertNotIn("抹茶カフェ", remaining_contents[0])
         self.assertIn("京都鉄道博物館", remaining_contents[0])
@@ -883,6 +905,162 @@ class TravelShioriApiTestCase(unittest.TestCase):
             security.parse_allowed_origins(""),
             list(security.DEFAULT_ALLOWED_ORIGINS),
         )
+
+    # --- ステップ6：ハイブリッド RAG 検索・ハルシネーション抑止・分離保証テスト ---
+
+    def test_hybrid_search_ranks_japanese_proper_nouns_and_conditions_first(self) -> None:
+        trip = self._create_trip(title="京都ハイブリッド検索テスト")
+        share_id = trip["share_id"]
+
+        notes = [
+            "行きは東京駅 08:30 発の新幹線「のぞみ15号」7号車に乗車する。",
+            "宿泊のキャンセル規定は3日前から20%、前日50%、当日100%。",
+            "メンバーの佐藤さんは甲殻類（エビ・カニ）のアレルギーがあるので要注意。",
+            "お土産の阿闍梨餅は京都駅構内のギフトキヨスクと伊勢丹地下1階で買える。",
+            "雨が降ったときの代替案は京都鉄道博物館と錦市場の食べ歩き。",
+            "永観堂の夜間拝観ライトアップは 17:30〜20:30 が最終受付。",
+        ]
+        for content in notes:
+            res = self.client.post(
+                f"/api/trips/{share_id}/notes",
+                json={"content": content},
+            )
+            self.assertEqual(res.status_code, 201)
+
+        # 固有名詞・条件を含む日本語質問で、正解メモが必ず1位ヒットすること
+        expected_pairs = [
+            ("のぞみ何号に乗る予定？", "のぞみ15号"),
+            ("阿闍梨餅はどこで買える？", "阿闍梨餅"),
+            ("エビやカニアレルギーの人は誰？", "佐藤さん"),
+            ("永観堂の夜間拝観ライトアップは何時まで？", "永観堂"),
+            ("宿を直前で取り消すとキャンセル料はかかる？", "キャンセル規定"),
+            ("雨が降ったらどこに行く？", "京都鉄道博物館"),
+        ]
+        for query, expected_substr in expected_pairs:
+            res = self.client.post(
+                f"/api/trips/{share_id}/rag/search",
+                json={"query": query, "top_k": 3},
+            )
+            self.assertEqual(res.status_code, 200)
+            body = res.json()
+            self.assertGreaterEqual(len(body["sources"]), 1, msg=f"query={query}")
+            self.assertIn(
+                expected_substr,
+                body["sources"][0]["content"],
+                msg=f"query={query}, top1={body['sources'][0]['content']}",
+            )
+
+        # 評価用に search_mode="vector_only" と "hybrid" の両方をクリーンに呼び出せること
+        vec_sources = rag.retrieve_notes(
+            share_id=share_id,
+            query="阿闍梨餅はどこで買える？",
+            top_k=3,
+            search_mode="vector_only",
+        )
+        hyb_sources = rag.retrieve_notes(
+            share_id=share_id,
+            query="阿闍梨餅はどこで買える？",
+            top_k=3,
+            search_mode="hybrid",
+        )
+        self.assertEqual(len(vec_sources), 3)
+        self.assertGreaterEqual(len(hyb_sources), 1)
+        self.assertIn("阿闍梨餅", hyb_sources[0]["content"])
+
+    def test_unanswerable_query_returns_empty_sources_without_calling_gemini(self) -> None:
+        trip = self._create_trip(title="ハルシネーション抑止テスト")
+        share_id = trip["share_id"]
+
+        for content in (
+            "宿泊先は烏丸五条のホテルカンラ京都。チェックインは15:00から。",
+            "ホテルのキャンセル規定は3日前から20%、前日50%、当日100%。",
+            "行きは東京駅 08:30 発の新幹線「のぞみ15号」に乗る。",
+            "雨の日は京都鉄道博物館と錦市場に行く予定。",
+        ):
+            self.assertEqual(
+                self.client.post(
+                    f"/api/trips/{share_id}/notes",
+                    json={"content": content},
+                ).status_code,
+                201,
+            )
+
+        mock_client = MagicMock()
+        unanswerable_queries = [
+            "パスポートの有効期限は？",
+            "ホテルに大浴場やサウナはありますか？",
+            "帰りの飛行機の便名と搭乗口は？",
+            "USJのエクスプレスパスは買った？",
+        ]
+
+        with (
+            patch.dict(os.environ, {"GEMINI_API_KEY": "dummy-test-api-key"}, clear=False),
+            patch("backend.rag.genai.Client", return_value=mock_client) as mock_client_cls,
+        ):
+            for query in unanswerable_queries:
+                res = self.client.post(
+                    f"/api/trips/{share_id}/rag/search",
+                    json={"query": query, "top_k": 3},
+                )
+                self.assertEqual(res.status_code, 200)
+                body = res.json()
+                self.assertEqual(body["sources"], [], msg=f"query={query}")
+                self.assertFalse(body["used_gemini"], msg=f"query={query}")
+                self.assertIn("該当する情報が見つかりませんでした", body["answer"])
+                self.assertEqual(body["answer"], rag.NO_RELEVANT_NOTE_MESSAGE)
+
+            # 該当メモ 0 件のときは Gemini API を一切呼ばないこと（ハルシネーション＆コスト抑止）
+            mock_client_cls.assert_not_called()
+
+    def test_hybrid_search_strict_share_id_isolation_including_bm25(self) -> None:
+        trip_a = self._create_trip(title="京都しおりA")
+        trip_b = self._create_trip(title="北海道しおりB")
+
+        # しおりAには京都メモ、しおりBには固有キーワードを含む北海道メモを登録
+        self.assertEqual(
+            self.client.post(
+                f"/api/trips/{trip_a['share_id']}/notes",
+                json={"content": "ホテルは烏丸五条のホテルカンラ京都に宿泊する。"},
+            ).status_code,
+            201,
+        )
+        self.assertEqual(
+            self.client.post(
+                f"/api/trips/{trip_b['share_id']}/notes",
+                json={"content": "ホテルは札幌のJRタワーホテル日航に宿泊し、小樽運河とジンギスカンへ行く。"},
+            ).status_code,
+            201,
+        )
+
+        # しおりAからしおりB固有のキーワードを検索しても一切ヒットしないこと
+        cross_res = self.client.post(
+            f"/api/trips/{trip_a['share_id']}/rag/search",
+            json={"query": "小樽運河とジンギスカンの予定は？", "top_k": 5},
+        )
+        self.assertEqual(cross_res.status_code, 200)
+        self.assertEqual(cross_res.json()["sources"], [])
+
+        # 両方に含まれる共通語（「ホテル」「宿泊」）で検索しても、別しおりのメモが絶対に混ざらないこと
+        shared_res_a = self.client.post(
+            f"/api/trips/{trip_a['share_id']}/rag/search",
+            json={"query": "宿泊するホテルはどこ？", "top_k": 5},
+        )
+        self.assertEqual(shared_res_a.status_code, 200)
+        sources_a = shared_res_a.json()["sources"]
+        self.assertEqual(len(sources_a), 1)
+        self.assertIn("ホテルカンラ京都", sources_a[0]["content"])
+        self.assertNotIn("札幌", sources_a[0]["content"])
+        self.assertNotIn("ジンギスカン", sources_a[0]["content"])
+
+        shared_res_b = self.client.post(
+            f"/api/trips/{trip_b['share_id']}/rag/search",
+            json={"query": "宿泊するホテルはどこ？", "top_k": 5},
+        )
+        self.assertEqual(shared_res_b.status_code, 200)
+        sources_b = shared_res_b.json()["sources"]
+        self.assertEqual(len(sources_b), 1)
+        self.assertIn("JRタワーホテル日航", sources_b[0]["content"])
+        self.assertNotIn("ホテルカンラ京都", sources_b[0]["content"])
 
 
 if __name__ == "__main__":
