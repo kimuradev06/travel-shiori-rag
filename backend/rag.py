@@ -26,8 +26,28 @@ def get_chroma_db_path() -> str:
     return os.getenv("CHROMA_DB_PATH", "").strip() or DEFAULT_CHROMA_DB_PATH
 
 
+def configure_chroma_onnx_cache() -> Path:
+    """環境変数 CHROMA_CACHE_DIR に応じて ONNX 埋め込みモデルの参照先を設定する。
+
+    AWS Lambda のようなルート FS が読み取り専用の環境では、HOME=/tmp にしつつ
+    イメージ内に事前組み込みしたモデル領域（例: /opt/chroma_cache）を
+    CHROMA_CACHE_DIR で指定することで、再ダウンロードなしで安全に読み込める。
+    """
+    from chromadb.utils.embedding_functions.onnx_mini_lm_l6_v2 import ONNXMiniLM_L6_V2
+
+    cache_dir = os.getenv("CHROMA_CACHE_DIR", "").strip()
+    if cache_dir:
+        model_dir = Path(cache_dir) / "onnx_models" / ONNXMiniLM_L6_V2.MODEL_NAME
+    else:
+        model_dir = Path.home() / ".cache" / "chroma" / "onnx_models" / ONNXMiniLM_L6_V2.MODEL_NAME
+
+    ONNXMiniLM_L6_V2.DOWNLOAD_PATH = model_dir
+    return model_dir
+
+
 def ensure_chroma_db_dir() -> Path:
-    """ChromaDB の保存先ディレクトリが存在しない場合に親ディレクトリごと作成する。"""
+    """ChromaDB の保存先ディレクトリを準備し、ONNX モデル参照先も反映する。"""
+    configure_chroma_onnx_cache()
     chroma_dir = Path(get_chroma_db_path())
     chroma_dir.mkdir(parents=True, exist_ok=True)
     return chroma_dir

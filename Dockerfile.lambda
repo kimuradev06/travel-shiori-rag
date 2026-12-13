@@ -1,0 +1,76 @@
+# ==============================================================================
+# Stage 1: フロントエンド（React + Vite）のビルド
+# ------------------------------------------------------------------------------
+# Node.js イメージでフロントエンドを静的ファイル（dist/）へビルドします。
+# 最終的な Lambda コンテナには Node.js を含めないため、イメージを軽量に保てます。
+# ==============================================================================
+FROM node:22-slim AS frontend-builder
+
+WORKDIR /frontend
+
+# パッケージ定義ファイルだけを先にコピーして、ビルドキャッシュを有効活用する
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci
+
+# フロントエンドのソースコードをコピーして本番用アセット（dist/）を生成
+COPY frontend/ ./
+RUN npm run build
+
+
+# ==============================================================================
+# Stage 2: AWS Lambda 用ランタイム（FastAPI + Lambda Web Adapter + ONNX モデル内蔵）
+# ------------------------------------------------------------------------------
+# AWS Lambda Web Adapter を使うことで、通常の FastAPI（uvicorn）をそのまま
+# Lambda Function URL から HTTPS 公開できます。
+# Lambda の実行環境はルート FS が読み取り専用・/tmp のみ書き込み可・任意 UID 実行のため、
+# データ保存先を /tmp に向け、埋め込みモデルは事前にイメージ内へ組み込みます。
+# ==============================================================================
+FROM python:3.13-slim
+
+# AWS Lambda Web Adapter を Lambda 拡張ディレクトリ（/opt/extensions）へ配置
+# Lambda 起動時に自動実行され、HTTPS リクエストを localhost:8080 の FastAPI へ中継する
+COPY --from=public.ecr.aws/awsguru/aws-lambda-adapter:0.9.1 /lambda-adapter /opt/extensions/lambda-adapter
+
+# Lambda 実行環境向けの環境変数
+# - PORT / AWS_LWA_PORT: FastAPI と Lambda Web Adapter の待ち受けポートを 8080 に統一
+# - AWS_LWA_READINESS_CHECK_PATH: FastAPI の起動完了を確認するヘルスチェック用パス
+# - HOME / SQLITE_DB_PATH / CHROMA_DB_PATH: Lambda で唯一書き込み可能な /tmp を指定
+# - CHROMA_CACHE_DIR: 事前組み込みした ONNX 埋め込みモデルの読み取り専用ディレクトリ
+# - ANONYMIZED_TELEMETRY: コールドスタート時の不要なテレメトリ通信を無効化
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PORT=8080 \
+    AWS_LWA_PORT=8080 \
+    AWS_LWA_READINESS_CHECK_PATH=/api/health \
+    HOME=/tmp \
+    SQLITE_DB_PATH=/tmp/shiori.db \
+    CHROMA_DB_PATH=/tmp/chroma_db \
+    CHROMA_CACHE_DIR=/opt/chroma_cache \
+    ANONYMIZED_TELEMETRY=False
+
+WORKDIR /app
+
+# Python の依存ライブラリをインストール（requirements.txt を先にコピーしてキャッシュ活用）
+COPY backend/requirements.txt ./backend/requirements.txt
+RUN pip install --no-cache-dir -r backend/requirements.txt
+
+# ChromaDB のデフォルト埋め込みモデル（ONNX: all-MiniLM-L6-v2）をビルド時に事前取得
+# - 初回リクエスト時のダウンロード待ち（コールドスタート遅延）と read-only FS エラーを防ぐ
+# - 展開後に不要な圧縮アーカイブ（onnx.tar.gz）を削除してイメージサイズを削減する
+RUN python -c "from pathlib import Path; from chromadb.utils.embedding_functions.onnx_mini_lm_l6_v2 import ONNXMiniLM_L6_V2; ONNXMiniLM_L6_V2.DOWNLOAD_PATH = Path('/opt/chroma_cache/onnx_models') / ONNXMiniLM_L6_V2.MODEL_NAME; ONNXMiniLM_L6_V2()._download_model_if_not_exists()" \
+    && rm -f /opt/chroma_cache/onnx_models/all-MiniLM-L6-v2/onnx.tar.gz
+
+# バックエンド本体と、Stage 1 でビルドしたフロントエンド成果物をコピー
+COPY backend/ ./backend/
+COPY --from=frontend-builder /frontend/dist ./frontend/dist
+
+# AWS Lambda は実行時に任意の非 root UID でプロセスを起動するため、
+# アプリ本体・Lambda Web Adapter・事前組み込みモデルを誰でも読み取り・実行可能にする
+RUN chmod -R a+rX /app /opt/extensions /opt/chroma_cache \
+    && chmod a+rx /opt/extensions/lambda-adapter
+
+# Lambda Web Adapter 経由およびローカル検証時の待ち受けポート
+EXPOSE 8080
+
+# uvicorn で FastAPI を直接起動（Lambda Web Adapter が localhost:8080 へリクエスト転送）
+CMD ["uvicorn", "backend.main:app", "--host", "0.0.0.0", "--port", "8080"]

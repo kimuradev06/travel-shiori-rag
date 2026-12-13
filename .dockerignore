@@ -29,6 +29,7 @@ dist
 tests
 README.md
 Dockerfile
+Dockerfile.lambda
 .dockerignore
 docker-compose.yml
 render.yaml

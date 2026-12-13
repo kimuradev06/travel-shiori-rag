@@ -28,6 +28,7 @@ Walica のようにアカウント登録なし・URL 共有ですぐに使える
 ├── frontend/             # React + TypeScript（Vite）フロントエンド
 ├── tests/                # バックエンド自動テスト
 ├── Dockerfile            # マルチステージビルド（Node でビルド → Python で実行）
+├── Dockerfile.lambda     # AWS Lambda（コンテナ＋Lambda Web Adapter＋ONNXモデル内蔵）用 Dockerfile
 ├── .dockerignore         # Docker ビルド時の除外設定（.env などの混入防止）
 ├── docker-compose.yml    # ローカルで 1 コマンド起動するための設定
 ├── render.yaml           # Render への早期デプロイ用 Blueprint 設定
@@ -103,6 +104,77 @@ python -m unittest discover -s tests -v
 - **スリープ（コールドスタート）**: 無料プランでは約 15 分間アクセスがないとコンテナが自動停止します。次にアクセスした際、起動完了まで数十秒ほど待ち時間が発生します。
 - **データのリセット**: 無料プランには永続ディスク（Persistent Disk）を接続できないため、**再デプロイやコンテナ再起動のたびに `/app/data` 内の SQLite・ChromaDB のデータは初期化されます**。
   - 早期公開・動作確認・デモ用途にはそのまま使えますが、本番運用でデータを永続化したい場合は、Render の有料プランで `/app/data` に Persistent Disk を追加するか、外部データベースへの移行を検討してください。
+
+## AWS Lambda（コンテナ＋Lambda Web Adapter）でサーバーレス公開する
+
+既存の FastAPI + React アプリを、**AWS Lambda のコンテナイメージ**と **AWS Lambda Web Adapter** を組み合わせて、ほぼ 0 円のサーバーレス構成で公開できます（専用の `Dockerfile.lambda` を用意しています）。
+
+### 構成図
+
+```text
+ブラウザ
+  ↓ HTTPS
+Lambda Function URL（公開 URL）
+  ↓
+AWS Lambda Web Adapter（/opt/extensions/lambda-adapter）
+  ↓ localhost:8080 へ中継
+FastAPI + React（frontend/dist）
+  ├── SQLite / ChromaDB（/tmp に保存）
+  ├── ONNX 埋め込みモデル（イメージ内 /opt/chroma_cache から読み取り専用で参照）
+  └── Gemini API（GEMINI_API_KEY 設定時のみ呼び出し）
+```
+
+### イメージのビルド方法とオプションの意味
+
+AWS Lambda 向けに `Dockerfile.lambda` をビルドするときは、次のコマンドを使います。
+
+```bash
+docker buildx build \
+  --platform linux/arm64 \
+  --provenance=false \
+  -f Dockerfile.lambda \
+  -t travel-shiori-rag:lambda \
+  --load .
+```
+
+- **`--platform linux/arm64`**: AWS Lambda の ARM64（Graviton2）向けにビルドします。Apple Silicon Mac（M1〜M4）とアーキテクチャが一致するため高速にビルドでき、AWS 側の実行単価も x86_64 より安価です。
+- **`--provenance=false`**: 最近の Docker（BuildKit）はデフォルトで OCI の来歴情報（provenance attestation）を含むマニフェスト形式を出力しますが、AWS Lambda はこの形式をそのまま読み込めずエラーになることがあります。`--provenance=false` を付けることで、Lambda が確実に受け取れる標準のコンテナマニフェスト形式にします。
+- **`-f Dockerfile.lambda`**: ローカル・Render 用の `Dockerfile` とは別に、Lambda Web Adapter と事前ダウンロード済み ONNX 埋め込みモデルを組み込んだ Lambda 専用定義を使います。
+
+### ローカルで Lambda と同じ制約で動作確認する
+
+AWS へアップロードする前に、Lambda と同じ制約（ルート FS 読み取り専用・`/tmp` のみ書き込み可・任意の非 root UID 実行）で動作確認できます。
+
+```bash
+docker run --rm -p 18080:8080 \
+  --read-only \
+  --tmpfs /tmp:rw,size=512m \
+  --user 12345:12345 \
+  travel-shiori-rag:lambda
+```
+
+起動後、`http://localhost:18080` で画面が表示され、`http://localhost:18080/api/health` が `{"status":"ok"}` を返せば OK です。
+
+### 推奨 Lambda 設定
+
+ECR にイメージを push し、Lambda 関数（コンテナイメージ）＋ **Function URL（認証タイプ: `NONE`）** を作成する際の推奨設定です。
+
+| 項目 | 推奨値 | 理由 |
+| --- | --- | --- |
+| アーキテクチャ | **`arm64`** | `linux/arm64` イメージと一致し、コスト・性能バランスが良い |
+| メモリ | **`1536MB` 〜 `2048MB`** | FastAPI + ChromaDB + ONNX Runtime の読み込みとコールドスタート短縮のため（メモリに比例して CPU も強化されます） |
+| タイムアウト | **`30秒`** | コールドスタートや Gemini API 応答待ちでもタイムアウトしにくくするため |
+| 環境変数 | **`GEMINI_API_KEY`** | Google AI Studio の API キー（未設定でも ChromaDB のフォールバック検索で動作） |
+
+※ `PORT` / `AWS_LWA_PORT` / `AWS_LWA_READINESS_CHECK_PATH` / `SQLITE_DB_PATH` / `CHROMA_DB_PATH` / `CHROMA_CACHE_DIR` は `Dockerfile.lambda` にデフォルト設定済みです。
+
+### AWS Lambda 利用時の注意点と料金目安
+
+- **コールドスタート**: しばらくアクセスがない後の初回リクエストでは、コンテナの起動と FastAPI・ChromaDB 初期化のため数秒の待ち時間が発生します（ONNX 埋め込みモデルはイメージ内に事前組み込みしているため、起動時の外部ダウンロードは発生しません）。
+- **データは一時保存（`/tmp`）**: Lambda の書き込み領域は `/tmp` のみのため、**コンテナの自動回収や再デプロイ・スケールアウトが起きると SQLite・ChromaDB のデータは初期化されます**。デモ・個人利用・動作確認には十分ですが、本番で永続化したい場合は外部 DB（RDS / DynamoDB / Turso / S3 等）への移行を検討してください。
+- **料金目安（ほぼ 0 円）**:
+  - **AWS Lambda**: 月 100 万リクエスト・400,000 GB-秒の永久無料枠に収まる範囲であれば **0 円** です。
+  - **Amazon ECR**: コンテナイメージの保存料が 1GB あたり月約 0.10 USD のため、本アプリのイメージ 1 世代分なら **月十数円程度** で維持できます（古いイメージはライフサイクルポリシーで自動削除すると安心です）。
 
 ## 開発ステップ
 

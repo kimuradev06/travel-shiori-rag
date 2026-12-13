@@ -392,6 +392,87 @@ class TravelShioriApiTestCase(unittest.TestCase):
                     self.assertEqual(len(rag_res.json()["sources"]), 1)
                     self.assertIn("空港近くのカフェ", rag_res.json()["sources"][0]["content"])
 
+    def test_chroma_cache_dir_reads_prebundled_model_readonly(self) -> None:
+        # CHROMA_CACHE_DIR 指定時に読み取り専用モデルキャッシュから再ダウンロードなしで動作すること
+        from chromadb.utils.embedding_functions.onnx_mini_lm_l6_v2 import ONNXMiniLM_L6_V2
+
+        from backend import rag
+
+        # 既存のローカルキャッシュ（未取得なら初回取得）をテスト用の読み取り専用領域へ複製する
+        default_model_dir = Path.home() / ".cache" / "chroma" / "onnx_models" / ONNXMiniLM_L6_V2.MODEL_NAME
+        ONNXMiniLM_L6_V2.DOWNLOAD_PATH = default_model_dir
+        ONNXMiniLM_L6_V2()._download_model_if_not_exists()
+
+        with tempfile.TemporaryDirectory() as ro_base:
+            ro_cache_root = Path(ro_base) / "chroma_cache"
+            ro_onnx_dir = ro_cache_root / "onnx_models" / ONNXMiniLM_L6_V2.MODEL_NAME / "onnx"
+            ro_onnx_dir.mkdir(parents=True, exist_ok=True)
+
+            source_onnx_dir = default_model_dir / "onnx"
+            for src_file in source_onnx_dir.iterdir():
+                if src_file.is_file():
+                    (ro_onnx_dir / src_file.name).symlink_to(src_file)
+
+            # キャッシュ領域を読み取り専用にする（Lambda のルート FS 再現）
+            ro_onnx_dir.chmod(0o555)
+            ro_onnx_dir.parent.chmod(0o555)
+            ro_cache_root.chmod(0o555)
+
+            tmp_home = Path(ro_base) / "empty_home"
+            tmp_home.mkdir()
+            try:
+                with (
+                    patch.dict(
+                        os.environ,
+                        {
+                            "CHROMA_CACHE_DIR": str(ro_cache_root),
+                            "HOME": str(tmp_home),
+                            "SQLITE_DB_PATH": str(tmp_home / "shiori.db"),
+                            "CHROMA_DB_PATH": str(tmp_home / "chroma_db"),
+                            "GEMINI_API_KEY": "",
+                        },
+                        clear=False,
+                    ),
+                    patch.object(
+                        ONNXMiniLM_L6_V2,
+                        "_download",
+                        side_effect=AssertionError("事前キャッシュがあるのにモデル再ダウンロードが呼ばれました"),
+                    ),
+                ):
+                    configured_dir = rag.configure_chroma_onnx_cache()
+                    self.assertEqual(
+                        configured_dir,
+                        ro_cache_root / "onnx_models" / ONNXMiniLM_L6_V2.MODEL_NAME,
+                    )
+
+                    with TestClient(app) as ro_client:
+                        trip_res = ro_client.post(
+                            "/api/trips",
+                            json={"title": "読み取り専用キャッシュ確認", "description": "Lambda 互換テスト"},
+                        )
+                        self.assertEqual(trip_res.status_code, 201)
+                        share_id = trip_res.json()["share_id"]
+
+                        note_res = ro_client.post(
+                            f"/api/trips/{share_id}/notes",
+                            json={"content": "雨の日は美術館と地下街カフェでのんびり過ごす。"},
+                        )
+                        self.assertEqual(note_res.status_code, 201)
+
+                        rag_res = ro_client.post(
+                            f"/api/trips/{share_id}/rag/search",
+                            json={"query": "雨の日の過ごし方は？"},
+                        )
+                        self.assertEqual(rag_res.status_code, 200)
+                        self.assertEqual(len(rag_res.json()["sources"]), 1)
+                        self.assertIn("美術館", rag_res.json()["sources"][0]["content"])
+            finally:
+                # 一時ディレクトリ削除前に書き込み権限を戻し、参照先もデフォルトへ戻す
+                ro_cache_root.chmod(0o755)
+                ro_onnx_dir.parent.chmod(0o755)
+                ro_onnx_dir.chmod(0o755)
+                rag.configure_chroma_onnx_cache()
+
 
 if __name__ == "__main__":
     unittest.main()
