@@ -1,0 +1,244 @@
+# ==============================================================================
+# travel-shiori-rag: CI/CD ワークフロー（GitHub Actions + GitHub OIDC）
+# ------------------------------------------------------------------------------
+# ■ このファイルが自動でやってくれること
+#   1. PR（pull_request）時 [CI のみ・無料枠節約]:
+#      - バックエンド自動テスト（28 件）＋ RAG 精度評価ベンチマーク（回帰チェック）
+#      - フロントエンド TypeScript 型チェック＆本番ビルド検証
+#      - Dockerfile のビルド検証（ECR への push はしない）
+#   2. main ブランチへの push / 手動実行（workflow_dispatch）時 [CI -> CD]:
+#      - バックエンドテスト＆フロントエンドビルドがすべて合格したときだけ実行
+#      - 長期の AWS アクセスキーを一切使わず「GitHub OIDC（一時認証）」で AWS にログイン
+#      - 無料の ubuntu-latest 上で linux/arm64 イメージをビルドし Amazon ECR へ push
+#      - AWS Lambda のコードのみを更新（GEMINI_API_KEY / DATABASE_URL には一切触れない）
+#      - 任意で本番 /api/health の 200 OK 疎通確認まで自動実行
+# ==============================================================================
+
+name: CI/CD (Test, Build & Deploy to AWS Lambda)
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# ワークフロー全体のデフォルト権限を最小限（リポジトリ読み取りのみ）に固定
+# ※ OIDC トークン発行（id-token: write）は deploy ジョブだけに限定付与する
+permissions:
+  contents: read
+
+# 同時実行制御（無料枠の節約とデプロイ安全性）
+# - PR の連続 push 時は古い実行を自動キャンセルして GitHub Actions 無料枠を節約
+# - main ブランチの実行（デプロイ中）は途中で中断されないよう cancel-in-progress を false にする
+concurrency:
+  group: ci-cd-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  # ----------------------------------------------------------------------------
+  # Job 1: バックエンド自動テスト（28 件）＋ RAG 精度評価（オフライン再現）
+  # ----------------------------------------------------------------------------
+  backend-test:
+    name: Backend Tests & RAG Eval
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: "pip"
+          cache-dependency-path: "backend/requirements.txt"
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt httpx
+
+      - name: Run backend unit tests
+        run: python -m unittest discover -s tests -v
+
+      # オフライン RAG ベンチマーク（18 メモ・24 問）を実行し、エラー 0 かつ精度回帰がないことを検証
+      - name: Run RAG evaluation benchmark
+        run: |
+          python eval/evaluate_rag.py
+          python - <<'EOF'
+          import json
+          with open("eval/results.json", encoding="utf-8") as f:
+              summary = json.load(f)["after"]["summary"]
+          assert summary["recall_at_1"] >= 1.0, f"Recall@1 regressed: {summary['recall_at_1']}"
+          assert summary["recall_at_3"] >= 1.0, f"Recall@3 regressed: {summary['recall_at_3']}"
+          assert summary["mrr_at_3"] >= 1.0, f"MRR@3 regressed: {summary['mrr_at_3']}"
+          assert summary["unanswerable_accuracy"] >= 1.0, (
+              f"Unanswerable accuracy regressed: {summary['unanswerable_accuracy']}"
+          )
+          print(
+              "RAG regression check passed:",
+              f"Recall@1={summary['recall_at_1']}",
+              f"Recall@3={summary['recall_at_3']}",
+              f"MRR@3={summary['mrr_at_3']}",
+              f"Unanswerable={summary['unanswerable_accuracy']}",
+          )
+          EOF
+
+  # ----------------------------------------------------------------------------
+  # Job 2: フロントエンド（React + TypeScript / Vite）型チェック＆ビルド検証
+  # ----------------------------------------------------------------------------
+  frontend-build:
+    name: Frontend Typecheck & Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: "frontend/package-lock.json"
+
+      - name: Install dependencies, typecheck, and build
+        working-directory: frontend
+        run: |
+          npm ci
+          npx tsc --noEmit
+          npm run build
+
+  # ----------------------------------------------------------------------------
+  # Job 3: Docker ビルド検証（PR 時のみ実行）
+  # ※ main push 時は後続の deploy ジョブが実ビルドを行うため、重複ビルドを避けて無料枠を節約
+  # ----------------------------------------------------------------------------
+  docker-check:
+    name: Docker Build Check (PR only)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Verify Docker image build (no push)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  # ----------------------------------------------------------------------------
+  # Job 4: AWS Lambda 自動デプロイ（main push / 手動実行 かつ 全 CI 合格時のみ）
+  # - 長期の AWS アクセスキーは一切不要（GitHub OIDC で一時認証情報を取得）
+  # - AWS アカウント ID やロール ARN は YAML に書かず Secrets から安全に読み込む
+  # ----------------------------------------------------------------------------
+  deploy:
+    name: Deploy to AWS Lambda (OIDC)
+    needs: [backend-test, frontend-build]
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      AWS_REGION: ap-northeast-1
+      ECR_REPOSITORY: travel-shiori-rag
+      LAMBDA_FUNCTION_NAME: travel-shiori-rag
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # Secret 未設定時は秘密値を一切扱わずに分かりやすい案内を出して安全に終了する
+      - name: Check AWS deploy role secret
+        id: check-deploy-secret
+        env:
+          HAS_AWS_DEPLOY_ROLE_ARN: ${{ secrets.AWS_DEPLOY_ROLE_ARN != '' }}
+        run: |
+          if [ "${HAS_AWS_DEPLOY_ROLE_ARN}" != "true" ]; then
+            echo "::warning::Repository Secret 'AWS_DEPLOY_ROLE_ARN' が未設定のため、AWS Lambda への自動デプロイをスキップしました。GitHub リポジトリの Settings > Secrets and variables > Actions で 'AWS_DEPLOY_ROLE_ARN' を登録すると自動デプロイが有効になります。"
+            {
+              echo "### AWS Lambda 自動デプロイはスキップされました"
+              echo ""
+              echo "Repository Secret \`AWS_DEPLOY_ROLE_ARN\` が未設定のため、デプロイ処理を実行せずに安全に終了しました。"
+              echo "自動デプロイを有効にするには、GitHub リポジトリの **Settings → Secrets and variables → Actions** から GitHub OIDC 用 IAM ロールの ARN を \`AWS_DEPLOY_ROLE_ARN\` として登録してください。"
+            } >> "${GITHUB_STEP_SUMMARY}"
+            echo "configured=false" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          echo "AWS_DEPLOY_ROLE_ARN の設定を確認しました（秘密値はログに出力しません）。"
+          echo "configured=true" >> "${GITHUB_OUTPUT}"
+
+      # GitHub OIDC を使って AWS から短命の一時認証情報を取得（アクセスキー不要）
+      - name: Configure AWS credentials via GitHub OIDC
+        if: steps.check-deploy-secret.outputs.configured == 'true'
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      # Amazon ECR へログイン（レジストリ URL は実行時に動的に取得）
+      - name: Login to Amazon ECR
+        id: login-ecr
+        if: steps.check-deploy-secret.outputs.configured == 'true'
+        uses: aws-actions/amazon-ecr-login@v2
+
+      # 無料の ubuntu-latest（x86_64）上で AWS Lambda 向けの linux/arm64 イメージをビルドするための QEMU
+      - name: Set up QEMU for linux/arm64 build
+        if: steps.check-deploy-secret.outputs.configured == 'true'
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
+      - name: Set up Docker Buildx
+        if: steps.check-deploy-secret.outputs.configured == 'true'
+        uses: docker/setup-buildx-action@v3
+
+      # AWS Lambda が確実に受け取れるマニフェスト形式にするため provenance / sbom は必ず false
+      - name: Build and push linux/arm64 image to Amazon ECR
+        id: build-push
+        if: steps.check-deploy-secret.outputs.configured == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/arm64
+          push: true
+          provenance: false
+          sbom: false
+          tags: |
+            ${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:latest
+            ${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # Lambda 関数のコンテナイメージのみを更新（update-function-configuration は一切使わず、
+      # 本番の GEMINI_API_KEY や DATABASE_URL の環境変数には一切触れない安全な設計）
+      - name: Update AWS Lambda function code
+        if: steps.check-deploy-secret.outputs.configured == 'true'
+        env:
+          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          DIGEST: ${{ steps.build-push.outputs.digest }}
+        run: |
+          aws lambda update-function-code \
+            --region "${AWS_REGION}" \
+            --function-name "${LAMBDA_FUNCTION_NAME}" \
+            --image-uri "${REGISTRY}/${ECR_REPOSITORY}@${DIGEST}" \
+            --query '{FunctionName:FunctionName,LastUpdateStatus:LastUpdateStatus,CodeSha256:CodeSha256}' \
+            --output json
+          aws lambda wait function-updated-v2 \
+            --region "${AWS_REGION}" \
+            --function-name "${LAMBDA_FUNCTION_NAME}"
+
+      # 任意：Repository Variable 'LAMBDA_HEALTHCHECK_URL' が設定されている場合のみ本番疎通確認を実行
+      - name: Verify production /api/health endpoint (optional)
+        if: steps.check-deploy-secret.outputs.configured == 'true' && vars.LAMBDA_HEALTHCHECK_URL != ''
+        env:
+          LAMBDA_HEALTHCHECK_URL: ${{ vars.LAMBDA_HEALTHCHECK_URL }}
+        run: |
+          curl -fsS --retry 3 --retry-delay 5 "${LAMBDA_HEALTHCHECK_URL%/}/api/health"
+          echo ""

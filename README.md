@@ -30,6 +30,9 @@ Walica のようにアカウント登録なし・URL 共有ですぐに使える
 
 ```text
 .
+├── .github/
+│   └── workflows/
+│       └── ci-cd.yml     # GitHub Actions CI/CD（テスト・RAG評価・ビルド検証・OIDC 経由の AWS Lambda 自動デプロイ）
 ├── backend/
 │   ├── main.py           # FastAPI 本体（API + ビルド済みフロントエンド配信）
 │   ├── database.py       # 単一 DB 接続・初期化・CRUD（Neon PostgreSQL + pgvector / SQLite 自動切替）
@@ -167,6 +170,49 @@ docker run --rm -p 18080:8000 \
 
 ※ `PORT=8000` / `AWS_LWA_PORT=8000` / `AWS_LWA_READINESS_CHECK_PATH=/api/health` / `HOME=/tmp` / `SQLITE_DB_PATH=/tmp/shiori.db` は `Dockerfile` にデフォルト設定済みです。
 
+## CI/CD（GitHub Actions ＋ GitHub OIDC 自動デプロイ）
+
+[`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml) により、PR 時点の自動検証（CI）から `main` マージ後の AWS Lambda 自動更新・ヘルスチェック（CD）までを自動化しています。すべて標準の無料ランナー（`ubuntu-latest`）のみで完結するため、Private リポジトリでも無料枠内（月 2,000 分・0 円）で運用できます。
+
+### PR 時（CI のみ）と `main` push 時（CI → CD）の流れ
+
+```text
+[Pull Request (→ main)] ── 無料枠節約のため CI のみ実行（古い PR 実行は自動キャンセル）
+  ├── backend-test   : Python 3.13 / ユニットテスト 28 件 ＋ RAG 評価（回帰チェック）
+  ├── frontend-build : Node 22 / TypeScript 型チェック（tsc --noEmit）＋ Vite ビルド
+  └── docker-check   : Dockerfile のビルド検証（ECR へは push しない）
+
+[main ブランチ push / 手動 workflow_dispatch] ── デプロイ中は中断せず安全に完走
+  ├── backend-test   : Python 3.13 / ユニットテスト 28 件 ＋ RAG 評価（回帰チェック）
+  └── frontend-build : Node 22 / TypeScript 型チェック ＋ Vite ビルド
+          │
+          ▼（上記 2 ジョブがすべて合格したときのみ実行・重複 Docker ビルドを回避）
+      deploy（GitHub OIDC 認証）
+          ├── 1. GitHub OIDC で AWS から一時認証情報を取得（アクセスキー不要）
+          ├── 2. QEMU + Buildx で linux/arm64 イメージをビルド（provenance/sbom=false）
+          ├── 3. Amazon ECR へ :latest と :<commit-sha> を push
+          ├── 4. aws lambda update-function-code でイメージのみ更新（環境変数には触れない）
+          └── 5. （任意）本番 /api/health の 200 OK 疎通確認
+```
+
+### なぜ長期の AWS アクセスキーではなく「GitHub OIDC」を使うのか？
+
+従来の CI/CD では IAM ユーザーの長期アクセスキー（`AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`）を GitHub Secrets に保存する方法が一般的でしたが、キー漏えい時の被害が大きく、定期的なローテーション運用も必要になります。本リポジトリでは **GitHub OIDC（OpenID Connect）** を採用し、以下の多層防御を実現しています。
+
+- **長期クレデンシャル 0 個**：デプロイのたびに GitHub が発行する短命な OIDC トークンを AWS STS で一時認証情報へ交換するため、漏えいリスクのある固定キーを一切持ちません。
+- **`main` ブランチ限定＆最小権限**：ワークフローのデフォルト権限は `contents: read` のみとし、`id-token: write` は `deploy` ジョブだけに限定しています。AWS 側の IAM ロール信頼ポリシーでも `main` ブランチからの実行のみを許可する設計です。
+- **本番の秘密環境変数（`GEMINI_API_KEY` / `DATABASE_URL`）を変更不可**：デプロイジョブは `aws lambda update-function-code` のみを呼び出し、`update-function-configuration` は一切使いません。IAM 権限としてもコード更新のみに絞れるため、CI/CD 経由で本番の API キーや DB 接続先が読み取られたり書き換えられたりするリスクを防ぎます。
+- **YAML にアカウント情報をハードコードしない**：AWS アカウント ID や IAM ロール ARN はワークフローに直書きせず、すべて GitHub Secrets から読み込むため、将来リポジトリを Public 公開しても安全です。
+
+### 必要な GitHub 設定（Secrets / Variables）
+
+GitHub リポジトリの **Settings → Secrets and variables → Actions** で以下を設定します。
+
+| 種別 | 名前 | 必須 / 任意 | 役割 |
+| --- | --- | --- | --- |
+| **Repository Secret** | `AWS_DEPLOY_ROLE_ARN` | **自動デプロイ時は必須** | GitHub OIDC 経由で AssumeRole するデプロイ専用 IAM ロールの ARN（未設定時は警告を出して安全にスキップします） |
+| **Repository Variable** | `LAMBDA_HEALTHCHECK_URL` | 任意 | 本番 Lambda Function URL（例: `https://<id>.lambda-url.ap-northeast-1.on.aws`）。設定しておくと、デプロイ完了後に `<URL>/api/health` が `200 OK` を返すことまで自動確認します |
+
 ## データ永続化と DB 1 本化（Neon PostgreSQL + `pgvector`）
 
 環境変数 **`DATABASE_URL`** の有無だけで自動的に切り替わります（コード変更不要）。
@@ -240,3 +286,4 @@ python eval/evaluate_rag.py --with-gemini
 6. **精度検証と改善**（✅ 完了）: 日本語ベンチマーク（18 メモ・24 問）を構築し、ハイブリッド検索＋関連度しきい値によるハルシネーション抑止を実装・定量評価
 7. **データ永続化と DB 1 本化**（✅ 完了）: Neon PostgreSQL + `pgvector` による単一 DB 永続化・Pooled/Direct 接続使い分け・冪等マイグレーションを実装
 8. **シンプル化＆高速化（プランA）**（✅ 完了）: `chromadb` と内蔵 ONNX モデルを完全削除し、Gemini Embedding API（384 次元・既存 `vector(384)` スキーマ 100% 互換）へ統一。依存を最小 5 パッケージへ削減し、`Dockerfile.lambda` / `render.yaml` を廃止して単一 `Dockerfile` へ統合（イメージ 1.06 GB → 314 MB、圧縮 255 MB → 63.8 MB、起動 696.5 ms）
+9. **CI/CD 自動化（GitHub Actions ＋ GitHub OIDC）**（✅ 完了）: PR 時の自動テスト・RAG 回帰評価・フロントエンドビルド・Docker 検証と、`main` push 時の GitHub OIDC によるアクセスキー不要の AWS Lambda（`linux/arm64`）自動デプロイ・`/api/health` 疎通確認ワークフローを整備

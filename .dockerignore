@@ -1,6 +1,7 @@
-# Git 関連
+# Git / GitHub Actions 関連（ワークフロー変更で Docker ビルドキャッシュを無効化しない）
 .git
 .gitignore
+.github
 
 # 秘密情報を含む環境変数ファイル・Neon ローカル設定（コンテナに絶対に入れない）
 .env
