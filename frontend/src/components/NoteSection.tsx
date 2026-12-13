@@ -95,7 +95,7 @@ export function NoteSection({ shareId, notes, onChange }: NoteSectionProps) {
             id="note-content"
             rows={3}
             required
-            maxLength={5000}
+            maxLength={1000}
             value={content}
             onChange={(e) => setContent(e.target.value)}
             placeholder="例：雨の日は京都鉄道博物館に行くのが良さそう。鴨川沿いの抹茶カフェは11時オープン。"

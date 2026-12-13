@@ -13,11 +13,13 @@ import type {
 
 export class ApiError extends Error {
   status: number;
+  retryAfterSeconds?: number;
 
-  constructor(message: string, status: number) {
+  constructor(message: string, status: number, retryAfterSeconds?: number) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
 }
 
@@ -63,17 +65,34 @@ async function apiRequest<T>(
 
   if (!response.ok) {
     const errorBody = (data ?? {}) as ErrorResponseBody;
+    const retryAfterHeader = response.headers.get("Retry-After");
+    const parsedRetryAfter = retryAfterHeader
+      ? Number.parseInt(retryAfterHeader, 10)
+      : Number.NaN;
+    const retryAfterSeconds =
+      Number.isFinite(parsedRetryAfter) && parsedRetryAfter > 0
+        ? parsedRetryAfter
+        : undefined;
+
     let message = `リクエストに失敗しました（ステータス: ${response.status}）`;
 
-    if (typeof errorBody.detail === "string") {
+    if (typeof errorBody.detail === "string" && errorBody.detail.trim()) {
       message = errorBody.detail;
     } else if (Array.isArray(errorBody.detail) && errorBody.detail.length > 0) {
       message = errorBody.detail
         .map((item) => item.msg ?? "入力内容を確認してください。")
         .join(" / ");
+    } else if (response.status === 429) {
+      message = retryAfterSeconds
+        ? `短時間にリクエストが集中しました。約 ${retryAfterSeconds} 秒後にもう一度お試しください。`
+        : "短時間にリクエストが集中しました。少し時間を置いてからもう一度お試しください。";
+    } else if (response.status === 413) {
+      message = "送信データが大きすぎます。入力内容を短くしてお試しください。";
+    } else if (response.status === 400 || response.status === 422) {
+      message = "入力内容を確認してください。";
     }
 
-    throw new ApiError(message, response.status);
+    throw new ApiError(message, response.status, retryAfterSeconds);
   }
 
   return data as T;

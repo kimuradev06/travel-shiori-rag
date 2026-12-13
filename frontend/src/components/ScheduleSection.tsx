@@ -132,7 +132,7 @@ export function ScheduleSection({
             <input
               id="schedule-day"
               type="text"
-              maxLength={50}
+              maxLength={30}
               value={dayLabel}
               onChange={(e) => setDayLabel(e.target.value)}
               placeholder="例：1日目"
@@ -143,7 +143,7 @@ export function ScheduleSection({
             <input
               id="schedule-time"
               type="text"
-              maxLength={50}
+              maxLength={20}
               value={startTime}
               onChange={(e) => setStartTime(e.target.value)}
               placeholder="例：10:00"
@@ -159,7 +159,7 @@ export function ScheduleSection({
             id="schedule-title"
             type="text"
             required
-            maxLength={200}
+            maxLength={120}
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             placeholder="例：京都駅に集合"
@@ -171,7 +171,7 @@ export function ScheduleSection({
           <input
             id="schedule-location"
             type="text"
-            maxLength={200}
+            maxLength={150}
             value={location}
             onChange={(e) => setLocation(e.target.value)}
             placeholder="例：京都駅 中央改札"
@@ -183,7 +183,7 @@ export function ScheduleSection({
           <textarea
             id="schedule-memo"
             rows={2}
-            maxLength={1000}
+            maxLength={500}
             value={memo}
             onChange={(e) => setMemo(e.target.value)}
             placeholder="例：新幹線はのぞみ15号"

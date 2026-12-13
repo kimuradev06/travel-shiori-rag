@@ -21,9 +21,10 @@ Walica のようにアカウント登録なし・URL 共有ですぐに使える
 .
 ├── backend/
 │   ├── main.py           # FastAPI 本体（API + ビルド済みフロントエンド配信）
-│   ├── database.py       # SQLite 接続・初期化・CRUD
-│   ├── rag.py            # ChromaDB + Gemini による自由メモの RAG 検索
-│   ├── schemas.py        # リクエスト／レスポンスの型定義
+│   ├── database.py       # SQLite 接続・初期化・CRUD・件数上限・共有 ID 生成
+│   ├── rag.py            # ChromaDB + Gemini による自由メモの RAG 検索（プロンプトインジェクション対策含む）
+│   ├── schemas.py        # リクエスト／レスポンスの型定義・入力文字数上限
+│   ├── security.py       # レート制限・セキュリティヘッダー・サイズ上限・CORS・share_id 検証
 │   └── requirements.txt  # Python 依存ライブラリ
 ├── frontend/             # React + TypeScript（Vite）フロントエンド
 ├── tests/                # バックエンド自動テスト
@@ -176,11 +177,29 @@ ECR にイメージを push し、Lambda 関数（コンテナイメージ）＋
   - **AWS Lambda**: 月 100 万リクエスト・400,000 GB-秒の永久無料枠に収まる範囲であれば **0 円** です。
   - **Amazon ECR**: コンテナイメージの保存料が 1GB あたり月約 0.10 USD のため、本アプリのイメージ 1 世代分なら **月十数円程度** で維持できます（古いイメージはライフサイクルポリシーで自動削除すると安心です）。
 
+## セキュリティ設計（ステップ5：URL 共有と安全対策）
+
+アカウント登録なしの URL 共有アプリをインターネット公開しても安心して運用できるよう、実用的な多層防御を実装しています。
+
+| 対策領域 | 実装内容 | 守っているリスク |
+| --- | --- | --- |
+| **共有 URL の推測耐性・検索除外** | `share_id` を `secrets.token_urlsafe(16)`（128 bit・22 文字）に強化（既存の短い ID も互換取得可能）。不正形式の `share_id` は 400 で拒否。HTML メタタグとレスポンスヘッダーに `noindex, nofollow`（`/trips/`・`/api/`）と `Referrer-Policy: no-referrer` を設定 | URL 総当たり（推測）による他人のしおり閲覧、検索エンジンへの意図しない登録、外部リンク遷移時の共有 URL 漏えい |
+| **レート制限（標準ライブラリのみ）** | `backend/security.py` にスライディングウィンドウ方式のレート制限を実装。`X-Forwarded-For` の先頭 IP を優先取得し、超過時は HTTP `429` と `Retry-After` ヘッダー・日本語メッセージを返却（RAG 検索: IP 毎 10 回/分・全体 60 回/分、書き込み系: IP 毎 30 回/分。環境変数で調整可） | 連打やボットによるサーバー負荷、Gemini API 無料枠の枯渇・課金事故 |
+| **入力サイズ・件数上限** | Pydantic スキーマで全項目の前後空白トリムと文字数上限を統一（しおりタイトル 100 文字、自由メモ 1,000 文字、RAG 質問 300 文字、`top_k` 1〜5 など）。1 しおりあたりの登録件数上限（予定・持ち物・メモ各 100 件、超過時 400）と、リクエスト本文サイズ上限（64 KB 超過時 413）を追加 | 巨大データ送信によるメモリ圧迫（DoS）、DB 肥大化、LLM トークン消費増大 |
+| **RAG プロンプトインジェクション対策** | `backend/rag.py` で (1) `system_instruction` と XML タグ（`<travel_notes>` / `<user_question>`）による構造分離＋山括弧エスケープ、(2) 制御文字除去と明らかな攻撃フレーズ検知（検知時は Gemini を呼ばず安全応答）、(3) 入力コンテキスト上限（2,500 文字）と `max_output_tokens`（512）を設定 | 指示の上書き・システムプロンプト抽出・ハルシネーション誘発・API コスト増大 |
+| **CORS 引き締め＆セキュリティヘッダー** | `allow_origins=["*"]` を廃止し環境変数 `ALLOWED_ORIGINS` で制限（未指定時はローカル開発オリジンのみ）。全レスポンスに `X-Content-Type-Options: nosniff` / `X-Frame-Options: DENY` / `Referrer-Policy: no-referrer`、画面配信（`/`・`/trips/...`）に `Content-Security-Policy` を付与（`/docs`・`/redoc`・`/openapi.json` は Swagger UI 保護のため除外） | 悪意ある外部サイトからの不正 API 呼び出し、クリックジャッキング、XSS・MIME スニッフィング |
+
+### サーバーレス環境（AWS Lambda）でのレート制限の限界と今後の拡張案
+
+- `backend/security.py` のレート制限は、外部依存を増やさず学習・個人公開ですぐに動かせるよう**プロセス内メモリ（インメモリ）**で管理しています。
+- AWS Lambda のように同時アクセスで複数コンテナへスケールアウトする環境では、カウントは**各インスタンス単位**になり、インスタンスを跨いだ厳密な合算制限にはなりません。
+- 本番トラフィックが増える場合は、前段に **Amazon API Gateway（スロットリング／使用量プラン）** や **AWS WAF（レートベースルール）** を置くか、**Redis / Upstash** などの外部インメモリストアへカウントを集約する構成へ拡張します。
+
 ## 開発ステップ
 
 1. **プロジェクト雛形作成**（完了）: リポジトリ構成・要件・README を整備
 2. **バックエンド API**（完了）: FastAPI で SQLite（予定・持ち物）および ChromaDB + Gemini（自由メモの登録・RAG 検索）を実装
 3. **最小フロントエンド**（完了）: React + TypeScript（Vite）で旅程・持ち物の管理と RAG 検索 UI を作成し、FastAPI から `frontend/dist` を配信
-4. **Docker 化と早期デプロイ準備**（完了）: マルチステージ `Dockerfile`、`docker-compose.yml`、`render.yaml`、`/api/health` を整備
-5. **URL 共有と安全対策**（今後）: 入力バリデーション強化、API キー保護、レート制限などの安全対策を整える
+4. **Docker 化と早期デプロイ準備**（完了）: マルチステージ `Dockerfile`、`Dockerfile.lambda`、`docker-compose.yml`、`render.yaml`、`/api/health` を整備
+5. **URL 共有と安全対策**（完了）: 128 bit 共有 ID、検索エンジン除外、レート制限、入力／件数／ボディサイズ制限、RAG プロンプトインジェクション対策、CORS 引き締め、セキュリティヘッダーを実装
 6. **精度検証**（今後）: 旅行メモのテストデータを用いて RAG の検索精度・回答品質（ハルシネーション抑制やチャンク設計など）を検証・改善する

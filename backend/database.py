@@ -6,10 +6,29 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 import os
 from pathlib import Path
+import secrets
 import sqlite3
 from typing import Iterator
 
 DEFAULT_SQLITE_DB_PATH = "travel_shiori.db"
+
+# 共有 ID の生成に使う乱数バイト数（16 バイト = 128 bit ≒ URL-safe 22 文字）
+# 推測（ブルートフォース）による他人のしおり閲覧を防ぐため、十分なエントロピーを確保する
+SHARE_ID_TOKEN_BYTES = 16
+
+# 1つのしおりあたりに登録できる各データの件数上限（テスト時に patch.object で差し替え可能）
+MAX_SCHEDULES_PER_TRIP = 100
+MAX_PACKING_ITEMS_PER_TRIP = 100
+MAX_NOTES_PER_TRIP = 100
+
+
+class TripItemLimitError(ValueError):
+    """1つのしおりあたりの登録件数上限を超えたときに送出する例外。"""
+
+
+def generate_share_id() -> str:
+    """推測されにくい URL-safe な共有 ID（128 bit・22 文字）を生成する。"""
+    return secrets.token_urlsafe(SHARE_ID_TOKEN_BYTES)
 
 
 def get_db_path() -> str:
@@ -143,6 +162,16 @@ def list_schedules(trip_id: int) -> list[dict]:
         return [dict(row) for row in rows]
 
 
+def count_schedules(trip_id: int) -> int:
+    """指定したしおりの予定件数を返す。"""
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) AS cnt FROM schedules WHERE trip_id = ?",
+            (trip_id,),
+        ).fetchone()
+        return int(row["cnt"]) if row is not None else 0
+
+
 def create_schedule(
     trip_id: int,
     title: str,
@@ -151,9 +180,17 @@ def create_schedule(
     location: str = "",
     memo: str = "",
 ) -> dict:
-    """予定を1件追加して返す。"""
+    """予定を1件追加して返す。上限に達している場合は TripItemLimitError を送出する。"""
     created_at = _now_iso()
     with get_connection() as conn:
+        count_row = conn.execute(
+            "SELECT COUNT(*) AS cnt FROM schedules WHERE trip_id = ?",
+            (trip_id,),
+        ).fetchone()
+        if count_row is not None and int(count_row["cnt"]) >= MAX_SCHEDULES_PER_TRIP:
+            raise TripItemLimitError(
+                f"1つのしおりに登録できる予定は最大 {MAX_SCHEDULES_PER_TRIP} 件までです。"
+            )
         cursor = conn.execute(
             """
             INSERT INTO schedules (trip_id, day_label, start_time, title, location, memo, created_at)
@@ -195,10 +232,28 @@ def list_packing_items(trip_id: int) -> list[dict]:
         return [_row_to_packing_item(row) for row in rows]
 
 
+def count_packing_items(trip_id: int) -> int:
+    """指定したしおりの持ち物件数を返す。"""
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) AS cnt FROM packing_items WHERE trip_id = ?",
+            (trip_id,),
+        ).fetchone()
+        return int(row["cnt"]) if row is not None else 0
+
+
 def create_packing_item(trip_id: int, name: str) -> dict:
-    """持ち物を1件追加して返す。"""
+    """持ち物を1件追加して返す。上限に達している場合は TripItemLimitError を送出する。"""
     created_at = _now_iso()
     with get_connection() as conn:
+        count_row = conn.execute(
+            "SELECT COUNT(*) AS cnt FROM packing_items WHERE trip_id = ?",
+            (trip_id,),
+        ).fetchone()
+        if count_row is not None and int(count_row["cnt"]) >= MAX_PACKING_ITEMS_PER_TRIP:
+            raise TripItemLimitError(
+                f"1つのしおりに登録できる持ち物は最大 {MAX_PACKING_ITEMS_PER_TRIP} 件までです。"
+            )
         cursor = conn.execute(
             """
             INSERT INTO packing_items (trip_id, name, is_checked, created_at)
@@ -260,10 +315,28 @@ def list_notes(trip_id: int) -> list[dict]:
         return [dict(row) for row in rows]
 
 
+def count_notes(trip_id: int) -> int:
+    """指定したしおりの自由メモ件数を返す。"""
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) AS cnt FROM notes WHERE trip_id = ?",
+            (trip_id,),
+        ).fetchone()
+        return int(row["cnt"]) if row is not None else 0
+
+
 def create_note(trip_id: int, content: str) -> dict:
-    """自由メモを SQLite に保存して返す。"""
+    """自由メモを SQLite に保存して返す。上限に達している場合は TripItemLimitError を送出する。"""
     created_at = _now_iso()
     with get_connection() as conn:
+        count_row = conn.execute(
+            "SELECT COUNT(*) AS cnt FROM notes WHERE trip_id = ?",
+            (trip_id,),
+        ).fetchone()
+        if count_row is not None and int(count_row["cnt"]) >= MAX_NOTES_PER_TRIP:
+            raise TripItemLimitError(
+                f"1つのしおりに登録できる自由メモは最大 {MAX_NOTES_PER_TRIP} 件までです。"
+            )
         cursor = conn.execute(
             """
             INSERT INTO notes (trip_id, content, created_at)

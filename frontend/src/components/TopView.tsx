@@ -84,7 +84,7 @@ export function TopView({ onOpenTrip }: TopViewProps) {
                 id="trip-title-input"
                 type="text"
                 required
-                maxLength={200}
+                maxLength={100}
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 placeholder="例：京都2泊3日旅行"
@@ -96,7 +96,7 @@ export function TopView({ onOpenTrip }: TopViewProps) {
               <textarea
                 id="trip-description-input"
                 rows={3}
-                maxLength={1000}
+                maxLength={500}
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
                 placeholder="例：秋の紅葉シーズンに友達と行く京都旅"
@@ -134,6 +134,7 @@ export function TopView({ onOpenTrip }: TopViewProps) {
                 id="open-trip-input"
                 type="text"
                 required
+                maxLength={256}
                 value={shareInput}
                 onChange={(e) => setShareInput(e.target.value)}
                 placeholder="例：aB3dE5fG または http://127.0.0.1:8000/trips/aB3dE5fG"

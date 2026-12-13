@@ -59,7 +59,7 @@ export function RagSection({ shareId }: RagSectionProps) {
               id="rag-query"
               type="text"
               required
-              maxLength={1000}
+              maxLength={300}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="例：雨の日の代替案あった？"
@@ -79,7 +79,7 @@ export function RagSection({ shareId }: RagSectionProps) {
       )}
 
       {error && (
-        <p className="form-error" role="alert" style={{ marginTop: "12px" }}>
+        <p className="form-error rag-error" role="alert">
           {error}
         </p>
       )}

@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+import logging
 import os
 from pathlib import Path
-import secrets
 
-from fastapi import FastAPI, HTTPException, status
+from fastapi import Depends, FastAPI, HTTPException, Request, status
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 
-from backend import database, rag
+from backend import database, rag, security
 from backend.schemas import (
     HealthResponse,
     MessageResponse,
@@ -29,6 +30,51 @@ from backend.schemas import (
     TripResponse,
 )
 
+logger = logging.getLogger(__name__)
+
+# バリデーションエラー（422）を日本語で分かりやすく返すための項目名マップ
+_FIELD_LABELS: dict[str, str] = {
+    "title": "タイトル",
+    "description": "説明",
+    "day_label": "日程・ラベル",
+    "start_time": "時間",
+    "location": "場所",
+    "memo": "メモ",
+    "name": "持ち物名",
+    "content": "メモ内容",
+    "query": "質問内容",
+    "top_k": "検索件数（top_k）",
+    "is_checked": "チェック状態",
+}
+
+
+def _format_validation_error_ja(error: dict) -> str:
+    """Pydantic / FastAPI のバリデーションエラー1件を分かりやすい日本語に変換する。"""
+    loc = error.get("loc", ())
+    field_key = str(loc[-1]) if loc else ""
+    label = _FIELD_LABELS.get(field_key, field_key or "入力項目")
+    err_type = str(error.get("type", ""))
+    ctx = error.get("ctx") or {}
+
+    if err_type == "string_too_short":
+        return f"{label}を入力してください。"
+    if err_type == "string_too_long":
+        max_len = ctx.get("max_length")
+        if max_len is not None:
+            return f"{label}は {max_len} 文字以内で入力してください。"
+        return f"{label}の文字数が上限を超えています。"
+    if err_type == "missing":
+        return f"{label}は必須項目です。"
+    if err_type == "less_than_equal":
+        le_val = ctx.get("le")
+        return f"{label}は {le_val} 以下で指定してください。"
+    if err_type == "greater_than_equal":
+        ge_val = ctx.get("ge")
+        return f"{label}は {ge_val} 以上で指定してください。"
+    if err_type in {"int_parsing", "bool_parsing", "string_type"}:
+        return f"{label}の入力形式が正しくありません。"
+    return f"{label}の入力内容を確認してください。"
+
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
@@ -45,14 +91,30 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# 開発サーバー（Vite: http://localhost:5173 など）から直接 API を叩けるよう CORS を許可する
+# ミドルウェアは後から追加したものほど外側で実行される。
+# リクエストの流れ: SecurityHeaders → CORS → RequestBodySizeLimit → ルートハンドラ
+# これにより 413 / 429 などのエラー応答にも確実にセキュリティヘッダーと CORS が付与される。
+app.add_middleware(security.RequestBodySizeLimitMiddleware)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=security.parse_allowed_origins(),
     allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type"],
 )
+app.add_middleware(security.SecurityHeadersMiddleware)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(_request: Request, exc: RequestValidationError) -> JSONResponse:
+    """文字数超過や空文字などの 422 エラーを日本語メッセージで返す。"""
+    messages = [_format_validation_error_ja(err) for err in exc.errors()]
+    detail = " / ".join(dict.fromkeys(messages)) if messages else "入力内容を確認してください。"
+    return JSONResponse(
+        status_code=422,
+        content={"detail": detail},
+    )
+
 
 # Vite でビルドしたフロントエンド成果物（frontend/dist）のパス
 DEFAULT_FRONTEND_DIST_DIR = Path(__file__).resolve().parent.parent / "frontend" / "dist"
@@ -79,8 +141,18 @@ def _serve_spa_index() -> FileResponse:
     return FileResponse(index_html)
 
 
+def _validate_share_id_or_400(share_id: str) -> None:
+    """share_id の形式（文字種・長さ）を検証し、不正なら 400 を返す。"""
+    if not security.is_valid_share_id(share_id):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="共有 ID の形式が正しくありません。",
+        )
+
+
 def _get_trip_or_404(share_id: str) -> dict:
-    """share_id に一致するしおりを取得し、存在しなければ 404 を返す。"""
+    """share_id の形式検証後にしおりを取得し、存在しなければ 404 を返す。"""
+    _validate_share_id_or_400(share_id)
     trip = database.get_trip_by_share_id(share_id)
     if trip is None:
         raise HTTPException(
@@ -91,15 +163,39 @@ def _get_trip_or_404(share_id: str) -> dict:
 
 
 def _generate_unique_share_id() -> str:
-    """推測しにくく重複しない share_id を発行する。"""
+    """推測しにくく重複しない 128 bit（22 文字）の share_id を発行する。"""
     for _ in range(10):
-        share_id = secrets.token_urlsafe(8)
+        share_id = database.generate_share_id()
         if database.get_trip_by_share_id(share_id) is None:
             return share_id
     raise HTTPException(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         detail="共有 ID の生成に失敗しました。もう一度お試しください。",
     )
+
+
+def _enforce_write_rate_limit(request: Request) -> None:
+    """書き込み系 API のレート制限を適用する（超過時は HTTP 429 + Retry-After）。"""
+    client_ip = security.get_client_ip(request)
+    allowed, retry_after, detail = security.check_write_rate_limit(client_ip)
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=detail,
+            headers={"Retry-After": str(retry_after)},
+        )
+
+
+def _enforce_rag_rate_limit(request: Request) -> None:
+    """RAG 検索 API のレート制限（IP 上限＋全体上限）を適用する。"""
+    client_ip = security.get_client_ip(request)
+    allowed, retry_after, detail = security.check_rag_rate_limit(client_ip)
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=detail,
+            headers={"Retry-After": str(retry_after)},
+        )
 
 
 # --- フロントエンド配信（frontend/dist ビルド済み時） ---
@@ -135,6 +231,7 @@ def serve_index() -> FileResponse:
 @app.get("/trips/{share_id}", include_in_schema=False)
 def serve_trip_page(share_id: str) -> FileResponse:
     """しおりページの HTML を返す（実際の画面描画は React が行う）。"""
+    _validate_share_id_or_400(share_id)
     return _serve_spa_index()
 
 
@@ -160,6 +257,7 @@ def api_health_check() -> HealthResponse:
     "/api/trips",
     response_model=TripResponse,
     status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(_enforce_write_rate_limit)],
     tags=["Trips"],
 )
 def create_trip(payload: TripCreate) -> TripResponse:
@@ -197,25 +295,33 @@ def get_trip(share_id: str) -> TripDetailResponse:
     "/api/trips/{share_id}/schedules",
     response_model=ScheduleResponse,
     status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(_enforce_write_rate_limit)],
     tags=["Schedules"],
 )
 def create_schedule(share_id: str, payload: ScheduleCreate) -> ScheduleResponse:
     """しおりに予定を1件追加する。"""
     trip = _get_trip_or_404(share_id)
-    schedule = database.create_schedule(
-        trip_id=trip["id"],
-        title=payload.title,
-        day_label=payload.day_label,
-        start_time=payload.start_time,
-        location=payload.location,
-        memo=payload.memo,
-    )
+    try:
+        schedule = database.create_schedule(
+            trip_id=trip["id"],
+            title=payload.title,
+            day_label=payload.day_label,
+            start_time=payload.start_time,
+            location=payload.location,
+            memo=payload.memo,
+        )
+    except database.TripItemLimitError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
     return ScheduleResponse(**schedule)
 
 
 @app.delete(
     "/api/trips/{share_id}/schedules/{schedule_id}",
     response_model=MessageResponse,
+    dependencies=[Depends(_enforce_write_rate_limit)],
     tags=["Schedules"],
 )
 def delete_schedule(share_id: str, schedule_id: int) -> MessageResponse:
@@ -237,18 +343,26 @@ def delete_schedule(share_id: str, schedule_id: int) -> MessageResponse:
     "/api/trips/{share_id}/packing-items",
     response_model=PackingItemResponse,
     status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(_enforce_write_rate_limit)],
     tags=["Packing Items"],
 )
 def create_packing_item(share_id: str, payload: PackingItemCreate) -> PackingItemResponse:
     """しおりに持ち物を1件追加する。"""
     trip = _get_trip_or_404(share_id)
-    item = database.create_packing_item(trip_id=trip["id"], name=payload.name)
+    try:
+        item = database.create_packing_item(trip_id=trip["id"], name=payload.name)
+    except database.TripItemLimitError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
     return PackingItemResponse(**item)
 
 
 @app.patch(
     "/api/trips/{share_id}/packing-items/{item_id}",
     response_model=PackingItemResponse,
+    dependencies=[Depends(_enforce_write_rate_limit)],
     tags=["Packing Items"],
 )
 def update_packing_item(
@@ -274,6 +388,7 @@ def update_packing_item(
 @app.delete(
     "/api/trips/{share_id}/packing-items/{item_id}",
     response_model=MessageResponse,
+    dependencies=[Depends(_enforce_write_rate_limit)],
     tags=["Packing Items"],
 )
 def delete_packing_item(share_id: str, item_id: int) -> MessageResponse:
@@ -295,12 +410,19 @@ def delete_packing_item(share_id: str, item_id: int) -> MessageResponse:
     "/api/trips/{share_id}/notes",
     response_model=NoteResponse,
     status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(_enforce_write_rate_limit)],
     tags=["Notes"],
 )
 def create_note(share_id: str, payload: NoteCreate) -> NoteResponse:
     """自由メモを追加し、SQLite と ChromaDB の両方に保存する。"""
     trip = _get_trip_or_404(share_id)
-    note = database.create_note(trip_id=trip["id"], content=payload.content)
+    try:
+        note = database.create_note(trip_id=trip["id"], content=payload.content)
+    except database.TripItemLimitError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
     try:
         rag.add_note_to_vector_store(
             share_id=share_id,
@@ -310,9 +432,10 @@ def create_note(share_id: str, payload: NoteCreate) -> NoteResponse:
     except Exception as exc:
         # ChromaDB への保存に失敗した場合は SQLite 側も取り消して整合性を保つ
         database.delete_note(trip_id=trip["id"], note_id=note["id"])
+        logger.exception("自由メモのベクトル登録に失敗しました")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"自由メモのベクトル登録に失敗しました: {exc}",
+            detail="自由メモのベクトル登録に失敗しました。時間をおいて再度お試しください。",
         ) from exc
     return NoteResponse(**note)
 
@@ -320,6 +443,7 @@ def create_note(share_id: str, payload: NoteCreate) -> NoteResponse:
 @app.delete(
     "/api/trips/{share_id}/notes/{note_id}",
     response_model=MessageResponse,
+    dependencies=[Depends(_enforce_write_rate_limit)],
     tags=["Notes"],
 )
 def delete_note(share_id: str, note_id: int) -> MessageResponse:
@@ -341,6 +465,7 @@ def delete_note(share_id: str, note_id: int) -> MessageResponse:
 @app.post(
     "/api/trips/{share_id}/rag/search",
     response_model=RagSearchResponse,
+    dependencies=[Depends(_enforce_rag_rate_limit)],
     tags=["RAG"],
 )
 def rag_search(share_id: str, payload: RagSearchRequest) -> RagSearchResponse:
